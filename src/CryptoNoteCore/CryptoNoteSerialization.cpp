@@ -214,6 +214,25 @@ bool serialize(rangeSig& aRangeSig, Common::StringView name, CryptoNote::ISerial
 
 namespace CryptoNote {
 
+// A list without its size in front of it, the size follows from what has been read before. The size is a promise of a stranger too: the list
+// grows while the elements really arrive.
+template <typename T, typename F>
+void serializeUnsized(std::vector<T>& items, size_t size, ISerializer& serializer, F&& serializeOne) {
+  if (serializer.type() == ISerializer::INPUT) {
+    items.clear();
+    while (items.size() < size) {
+      serializeOne(items.emplace_back());
+    }
+    return;
+  }
+  if (items.size() != size) {
+    throw std::runtime_error("Serialization error: " + std::to_string(items.size()) + " elements and not " + std::to_string(size));
+  }
+  for (T& item : items) {
+    serializeOne(item);
+  }
+}
+
 void serializeRctsigBase(rct::rctSigBase& rctSigBase, size_t inputs, size_t outputs, ISerializer& serializer) {
   serializer(rctSigBase.type, "type");
   if (rctSigBase.type == rct::RCTTypeNull) {
@@ -229,36 +248,10 @@ void serializeRctsigBase(rct::rctSigBase& rctSigBase, size_t inputs, size_t outp
   // message - not serialized, it can be reconstructed
   // mixRing - not serialized, it can be reconstructed
   if (rctSigBase.type == rct::RCTTypeSimple) {
-    if (serializer.type() == ISerializer::INPUT) {
-      rctSigBase.pseudoOuts.resize(inputs);
-    } else if (rctSigBase.pseudoOuts.size() != inputs) {
-      throw std::runtime_error("rctSigBase.pseudoOuts.size() != inputs");
-    }
-
-    for (size_t i = 0; i < inputs; ++i) {
-      serializer(rctSigBase.pseudoOuts[i], "");
-    }
+    serializeUnsized(rctSigBase.pseudoOuts, inputs, serializer, [&](rct::key& commitment) { serializer(commitment, ""); });
   }
-
-  if (serializer.type() == ISerializer::INPUT) {
-    rctSigBase.ecdhInfo.resize(outputs);
-  } else if (rctSigBase.ecdhInfo.size() != outputs) {
-    throw std::runtime_error("rctSigBase.ecdhInfo.size() != outputs");
-  }
-
-  for (size_t i = 0; i < outputs; ++i) {
-    serializer(rctSigBase.ecdhInfo[i], "");
-  }
-
-  if (serializer.type() == ISerializer::INPUT) {
-    rctSigBase.outPk.resize(outputs);
-  } else if (rctSigBase.outPk.size() != outputs) {
-    throw std::runtime_error("rctSigBase.outPk.size() != outputs");
-  }
-
-  for (size_t i = 0; i < outputs; ++i) {
-    serializer(rctSigBase.outPk[i].mask, "");
-  }
+  serializeUnsized(rctSigBase.ecdhInfo, outputs, serializer, [&](rct::ecdhTuple& info) { serializer(info, ""); });
+  serializeUnsized(rctSigBase.outPk, outputs, serializer, [&](rct::ctkey& key) { serializer(key.mask, ""); });
 }
 
 void serializeRctSigPrunable(rct::rctSigPrunable& rctSigPrunable, uint8_t type, size_t inputs, size_t outputs, size_t mixin, ISerializer& serializer) {
@@ -270,52 +263,23 @@ void serializeRctSigPrunable(rct::rctSigPrunable& rctSigPrunable, uint8_t type, 
     throw std::runtime_error("Wrong type : " + std::to_string(static_cast<int>(type)));
   }
 
-  if (serializer.type() == ISerializer::INPUT) {
-    rctSigPrunable.rangeSigs.resize(outputs);
-  } else if (rctSigPrunable.rangeSigs.size() != outputs) {
-    throw std::runtime_error("rctSigPrunable.rangeSigs.size() != outputs");
+  // MGs have no size of their own: a simple signature has one for every input, a full one has one for all of them.
+  const size_t mgElements = type == rct::RCTTypeSimple ? inputs : 1;
+  const size_t mgSs2Elements = (type == rct::RCTTypeSimple ? 1 : inputs) + 1;
+  // Programs before build 785 made room for as many as there are outputs, and with more signatures wrote past the end of it. With less they read
+  // the block but could not find its hash, so nobody has ever taken a block where the two numbers differ, and it must stay so.
+  if (mgElements != outputs) {
+    throw std::runtime_error("Wrong number of signatures: " + std::to_string(mgElements) + " for " + std::to_string(outputs) + " outputs");
   }
 
-  for (size_t i = 0; i < outputs; ++i) {
-    serializer(rctSigPrunable.rangeSigs[i], "");
-  }
-
-  // we keep a byte for size of MGs, because we don't know whether this is
-  // a simple or full rct signature, and it's starting to annoy the hell out of me
-  size_t mgElements = type == rct::RCTTypeSimple ? inputs : 1;
-
-  if (serializer.type() == ISerializer::INPUT) {
-    rctSigPrunable.MGs.resize(outputs);
-  } else if (rctSigPrunable.MGs.size() != mgElements) {
-    throw std::runtime_error("rctSigPrunable.MGs.size() != mgElements");
-  }
-
-  for (size_t i = 0; i < mgElements; ++i) {
-    // we save the MGs contents directly, because we want it to save its
-    // arrays and matrices without the size prefixes, and the load can't
-    // know what size to expect if it's not in the data
-    if (serializer.type() == ISerializer::INPUT) {
-      rctSigPrunable.MGs[i].ss.resize(mixin + 1);
-    } else if (rctSigPrunable.MGs[i].ss.size() != mixin + 1) {
-      throw std::runtime_error("rctSigPrunable.MGs[i].ss.size() != mixin + 1");
-    }
-
-    for (size_t j = 0; j < mixin + 1; ++j) {
-      size_t mgSs2Elements = (type == rct::RCTTypeSimple ? 1 : inputs) + 1;
-      if (serializer.type() == ISerializer::INPUT) {
-        rctSigPrunable.MGs[i].ss[j].resize(mgSs2Elements);
-      } else if (rctSigPrunable.MGs[i].ss[j].size() != mgSs2Elements) {
-        throw std::runtime_error("rctSigPrunable.MGs[i].ss[j].size() != mgSs2Elements");
-      }
-
-      for (size_t k = 0; k < mgSs2Elements; ++k) {
-        serializer(rctSigPrunable.MGs[i].ss[j][k], "");
-      }
-    }
-
-    // MGs[i].II not saved, it can be reconstructed
-    serializer(rctSigPrunable.MGs[i].cc, "");
-  }
+  serializeUnsized(rctSigPrunable.rangeSigs, outputs, serializer, [&](rct::rangeSig& proof) { serializer(proof, ""); });
+  serializeUnsized(rctSigPrunable.MGs, mgElements, serializer, [&](rct::mgSig& signature) {
+    serializeUnsized(signature.ss, mixin + 1, serializer, [&](rct::keyV& row) {
+      serializeUnsized(row, mgSs2Elements, serializer, [&](rct::key& scalar) { serializer(scalar, ""); });
+    });
+    // II is not saved, it can be reconstructed
+    serializer(signature.cc, "");
+  });
 }
 
 void serialize(TransactionPrefix& txP, ISerializer& serializer) {
@@ -364,12 +328,7 @@ void serialize(Transaction& tx, ISerializer& serializer) {
       }
 
     } else {
-      std::vector<Crypto::Signature> signatures(signatureSize);
-      for (Crypto::Signature& sig : signatures) {
-        serializePod(sig, "", serializer);
-      }
-
-      tx.signatures[i] = std::move(signatures);
+      serializeUnsized(tx.signatures[i], signatureSize, serializer, [&](Crypto::Signature& sig) { serializePod(sig, "", serializer); });
     }
   }
 //  serializer.endArray();
@@ -476,12 +435,7 @@ void serialize(RootBlockTransaction& tx, ISerializer& serializer) {
         }
 
       } else {
-        std::vector<Crypto::Signature> signatures(signatureSize);
-        for (Crypto::Signature& sig : signatures) {
-          serializePod(sig, "", serializer);
-        }
-
-        tx.signatures[i] = std::move(signatures);
+        serializeUnsized(tx.signatures[i], signatureSize, serializer, [&](Crypto::Signature& sig) { serializePod(sig, "", serializer); });
       }
     }
 //  serializer.endArray();

@@ -1,5 +1,6 @@
 // What a peer sends is untrusted: malformed input must end in an exception, never in a bad write or a huge allocation.
 #include "check.h"
+#include "check_root.h"
 
 #include <list>
 #include <vector>
@@ -8,6 +9,7 @@
 #include "Common/MemoryInputStream.h"
 #include "Common/StringOutputStream.h"
 #include "Common/StringTools.h"
+#include "CryptoNoteCore/CryptoNoteFormatUtils.h"
 #include "CryptoNoteCore/CryptoNoteTools.h"
 #include "CryptoNoteProtocol/CryptoNoteProtocolDefinitions.h"
 #include "P2p/LevinProtocol.h"
@@ -102,6 +104,56 @@ TEST("a declared size larger than the data does not allocate it") {
   std::string value;
   CHECK(check::throws([&] { stringReader(value, ""); }));
   CHECK(value.capacity() < 1024 * 1024);
+}
+
+TEST("signatures of an outer block are read where there is room for them") {
+  using check::Root;
+  const auto isRead = [](const Root& root, Crypto::Hash& hash) {
+    Block block{};
+    const BinaryArray data = Common::asBinaryArray(root.block());
+    if (!fromBinaryArray(block, data)) {
+      return false;
+    }
+    CHECK(toBinaryArray(block) == data);
+    hash = NULL_HASH;
+    CHECK(get_block_hash(block, hash) && hash != NULL_HASH);
+    return true;
+  };
+  Crypto::Hash hash;
+  CHECK(isRead({Root::NOTHING, 1, 1}, hash));
+  CHECK(isRead({Root::NOTHING, 3, 2}, hash));
+  CHECK(isRead({Root::SIMPLE, 1, 1, 1}, hash));
+  CHECK(isRead({Root::SIMPLE, 3, 3, 3}, hash));
+  CHECK(isRead({Root::FULL, 1, 1, 1}, hash));
+  CHECK(isRead({Root::FULL, 4, 1, 1}, hash));
+  CHECK(isRead({Root::SIMPLE, 2, 2, 2, SIZE_MAX, 5}, hash));
+  CHECK(isRead({Root::FULL, 3, 1, 1, SIZE_MAX, 7}, hash));
+
+  // More signatures than payments: the old programs write past the end of the memory
+  for (size_t inputs : {2, 3, 6, 1000}) {
+    CHECK(!isRead({Root::SIMPLE, inputs, 1, inputs}, hash));
+  }
+  CHECK(!isRead({Root::SIMPLE, 1, 0, 1}, hash));
+  CHECK(!isRead({Root::SIMPLE, 3, 1, 3, SIZE_MAX, 5}, hash));
+  CHECK(!isRead({Root::FULL, 1, 0, 1}, hash));
+  // Less: the old programs read such a block but refuse it, for it has no hash
+  CHECK(!isRead({Root::SIMPLE, 1, 2, 1}, hash));
+  CHECK(!isRead({Root::FULL, 3, 2, 1}, hash));
+}
+
+TEST("the hash of an outer block does not depend on what was in the memory") {
+  const BinaryArray data = Common::asBinaryArray(check::Root{check::Root::NOTHING, 0, 1}.block());
+  std::vector<Crypto::Hash> hashes;
+  for (int dirt : {0, 1, 2, 77}) {
+    alignas(Block) unsigned char memory[sizeof(Block)];
+    std::memset(memory, dirt, sizeof memory);
+    Block* const block = new (memory) Block;
+    CHECK(fromBinaryArray(*block, data));
+    hashes.push_back(NULL_HASH);
+    CHECK(get_block_hash(*block, hashes.back()));
+    block->~Block();
+  }
+  CHECK(hashes[0] != NULL_HASH && hashes[1] == hashes[0] && hashes[2] == hashes[0] && hashes[3] == hashes[0]);
 }
 
 // An array where an object should be, a number where an array should be: a stranger's greeting must not bring the node down.

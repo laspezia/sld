@@ -2,6 +2,7 @@
 #include "check.h"
 #include "check_log.h"
 #include "check_node.h"
+#include "check_root.h"
 
 #include <filesystem>
 #include <list>
@@ -21,6 +22,7 @@
 #include "Common/VectorOutputStream.h"
 #include "CryptoNoteCore/Core.h"
 #include "CryptoNoteCore/CoreConfig.h"
+#include "CryptoNoteCore/CryptoNoteTools.h"
 #include "CryptoNoteCore/MinerConfig.h"
 #include "CryptoNoteProtocol/CryptoNoteProtocolHandler.h"
 #include "P2p/LevinProtocol.h"
@@ -354,6 +356,27 @@ TEST("a second handshake, too many blocks and an impossible height close the con
   CHECK(node.protocol.getObservedHeight() < 10);
   CHECK(soon([&] { return node.server.get_connections_count() == 0; }));
   CHECK(node.protocol.getPeerCount() == 0);
+}
+
+TEST("a block that used to bring the node down closes only its own connection") {
+  Node node(45711, {}, quick());
+  CHECK(node.mine());
+  Block many{};
+  CHECK(node.core.getBlockByHash(node.core.get_tail_id(), many));
+  many.transactionHashes.assign(100000, node.currency.genesisBlockHash());
+  many.previousBlockHash = node.core.get_tail_id();
+  const std::vector<std::string> blocks{check::Root{check::Root::SIMPLE, 6, 1, 6}.block(), Common::asString(toBinaryArray(many))};
+  for (const std::string& block : blocks) {
+    Stranger stranger(node);
+    CHECK(stranger.introduceTo(node));
+    NOTIFY_NEW_BLOCK::request news{};
+    news.b.block = block;
+    news.current_blockchain_height = node.height() + 1;
+    news.hop = 1;
+    stranger.notify<NOTIFY_NEW_BLOCK>(news);
+    CHECK(stranger.isClosed(10s));
+  }
+  CHECK(node.mine() && node.height() == 3);
 }
 
 TEST("who does not introduce itself is not kept, and nobody takes all the places") {

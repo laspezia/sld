@@ -1,4 +1,11 @@
 Fluorine version:
+ Build #785
+  - IMPORTANT, daemon: two holes are closed, by each of them any neighbour could bring a node down with one message, without mining anything:
+      a block inside a block of another coin whose payment to the miner has more signatures than outputs was written past the end of the memory;
+      a block that names more than 65 thousand payments took the whole stack.
+    All the programs before have them, builds 782, 783 and 784 too. The rules of the network are the same: such blocks were never taken;
+  - daemon: a short message cannot make the node take gigabytes of memory by promising many signatures or values;
+  - daemon: the hash of a strange outer block without inputs could differ from node to node, now it does not;
  Build #784
   - daemon: it does not mine without other nodes. It used to begin before it had found anybody, or to go on after everybody had gone, and made
     a dead branch of its own. Mining starts by itself when there is a neighbour and the chain has been caught up. getblocktemplate gives an

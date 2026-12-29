@@ -1,6 +1,7 @@
 // Hostile input: good messages and requests are spoiled at random and given to a node. It may refuse, it must not fall or hang.
 // ctest runs a short pass. A long one is started by hand, best of all built with a sanitizer: check_fuzz <rounds> <seed>
 #include "check_coins.h"
+#include "check_root.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -17,6 +18,7 @@
 #include "Rpc/CoreRpcServerCommandsDefinitions.h"
 #include "Rpc/RpcServer.h"
 #include "Serialization/SerializationTools.h"
+#include "System/Context.h"
 #include "System/Dispatcher.h"
 
 // A few bytes must not make the node take a lot of memory
@@ -263,10 +265,111 @@ TEST("blocks and transactions by themselves") {
       toBinaryArray(tx);
     }
   };
+  const auto blockOf = [&](uint8_t version) {
+    Block other{};
+    require(fromBinaryArray(other, Common::asBinaryArray(world.paid.block)), "the block is read");
+    other.majorVersion = version;
+    return Common::asString(toBinaryArray(other));
+  };
+  // Nobody makes such ones, but the parser knows all of it
+  Transaction strange;
+  strange.version = TRANSACTION_VERSION_2;
+  strange.unlockTime = 5;
+  strange.inputs = {BaseInput{7}, KeyInput{100, {1, 2, 3}, Crypto::KeyImage{}}, MultisignatureInput{100, 3, 1, 1000}};
+  strange.outputs = {{50, KeyOutput{world.alice.address.spendPublicKey}},
+    {50, MultisignatureOutput{{world.alice.address.spendPublicKey, world.alice.address.viewPublicKey}, 2, 1000}}};
+  strange.signatures = {{}, std::vector<Crypto::Signature>(3), std::vector<Crypto::Signature>(3)};
+  addTransactionPublicKeyToExtra(strange.extra, world.alice.address.viewPublicKey);
+  addExtraNonceToTransactionExtra(strange.extra, BinaryArray(20, 1));
+  appendMergeMiningTagToExtra(strange.extra, TransactionExtraMergeMiningTag{3, world.node.tail()});
+  append_message_to_extra(strange.extra, tx_extra_message{"hello"});
+  appendTTLToExtra(strange.extra, 1000);
+  strange.extra.insert(strange.extra.end(), 9, 0);
   torture({
     {"block", world.paid.block, block},
+    {"block with simple signatures outside", Root{Root::SIMPLE, 2, 2, 2}.block(), block},
+    {"block with full signatures outside", Root{Root::FULL, 3, 1, 1, SIZE_MAX, 4}.block(), block},
+    {"block of the first kind", blockOf(1), block},
+    {"block of the second kind", blockOf(2), block},
+    {"block after the fork", blockOf(5), block},
     {"transaction", Common::asString(toBinaryArray(world.fresh)), transaction},
+    {"transaction with everything", Common::asString(toBinaryArray(strange)), transaction},
   });
+  CHECK(world.isAlive());
+}
+
+// Everything is right in them but the size. A message is taken in a task whose stack is small, and the numbers in it are promises
+TEST("messages of any size") {
+  World world;
+  const auto send = [&](const char* name, int id, const auto& message, bool isSynchronizing = false) {
+    CryptoNoteConnectionContext context;
+    context.m_state = isSynchronizing ? CryptoNoteConnectionContext::state_synchronizing : CryptoNoteConnectionContext::state_normal;
+    context.m_remote_blockchain_height = world.node.height();
+    const std::string data = encoded(message);
+    excess = 0;
+    const auto started = std::chrono::steady_clock::now();
+    System::Context<> task(world.dispatcher, [&] {
+      try {
+        world.command(id, data, context);
+      } catch (const std::exception&) {
+      }
+    });
+    task.get();
+    const auto passed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    if (rounds > 1000 || passed > 5000 || excess != 0) {
+      std::cout << "    " << name << ": " << data.size() << " bytes, " << passed << " ms, wanted at once " << excess << std::endl;
+    }
+    CHECK(passed < 30000);
+    CHECK(excess == 0);
+  };
+  const auto block = [&](const std::string& data, size_t payments = 0) {
+    NOTIFY_NEW_BLOCK::request message{};
+    message.b.block = data;
+    message.b.txs.assign(payments, std::string());
+    message.current_blockchain_height = world.node.height() + 1;
+    message.hop = 1;
+    return message;
+  };
+
+  for (size_t count : {60000, 70000, 140000, 1000000}) {
+    Block many{};
+    require(fromBinaryArray(many, Common::asBinaryArray(world.paid.block)), "the block is read");
+    many.transactionHashes.assign(count, world.node.tail());
+    send("a block with a long list of payments", NOTIFY_NEW_BLOCK::ID, block(Common::asString(toBinaryArray(many))));
+  }
+  send("a block with many empty payments", NOTIFY_NEW_BLOCK::ID, block(world.paid.block, 1500000));
+  send("an outer block without the promised proofs", NOTIFY_NEW_BLOCK::ID, block(Root{Root::SIMPLE, 1, 200000, 0, 0}.block()));
+
+  Transaction tx = world.fresh;
+  std::get<KeyInput>(tx.inputs[0]).outputIndexes.assign(3000000, 1);
+  tx.signatures.clear();
+  const std::string ring = Common::asString(toBinaryArray(static_cast<const TransactionPrefix&>(tx)));
+  send("a ring without signatures", NOTIFY_NEW_TRANSACTIONS::ID, NOTIFY_NEW_TRANSACTIONS::request{{ring}});
+  tx = world.fresh;
+  tx.extra.assign(3000000, 0);
+  send("a payment with a long extra", NOTIFY_NEW_TRANSACTIONS::ID, NOTIFY_NEW_TRANSACTIONS::request{{Common::asString(toBinaryArray(tx))}});
+  tx = world.fresh;
+  tx.outputs.assign(100000, tx.outputs[0]);
+  send("a payment with many outputs", NOTIFY_NEW_TRANSACTIONS::ID, NOTIFY_NEW_TRANSACTIONS::request{{Common::asString(toBinaryArray(tx))}});
+  tx = world.fresh;
+  tx.inputs.assign(50000, tx.inputs[0]);
+  tx.signatures.assign(50000, tx.signatures[0]);
+  send("a payment with many inputs", NOTIFY_NEW_TRANSACTIONS::ID, NOTIFY_NEW_TRANSACTIONS::request{{Common::asString(toBinaryArray(tx))}});
+  send("many empty payments", NOTIFY_NEW_TRANSACTIONS::ID, NOTIFY_NEW_TRANSACTIONS::request{std::vector<std::string>(1500000)});
+
+  const std::vector<Crypto::Hash> ids(4 * 1024 * 1024 / sizeof(Crypto::Hash) - 10, world.node.tail());
+  send("a long list of wanted blocks", NOTIFY_REQUEST_GET_OBJECTS::ID, NOTIFY_REQUEST_GET_OBJECTS::request{{}, ids});
+  std::vector<Crypto::Hash> known = ids;
+  known.push_back(world.node.node->getBlockIdByHeight(0));
+  send("a long list of known blocks", NOTIFY_REQUEST_CHAIN::ID, NOTIFY_REQUEST_CHAIN::request{known});
+  NOTIFY_RESPONSE_CHAIN_ENTRY::request chain{};
+  chain.start_height = world.node.height() - 1;
+  chain.total_height = world.node.height() + static_cast<uint32_t>(ids.size());
+  chain.m_block_ids = ids;
+  send("a long chain", NOTIFY_RESPONSE_CHAIN_ENTRY::ID, chain, true);
+  NOTIFY_REQUEST_TX_POOL::request pool{};
+  pool.txs = ids;
+  send("a big pool", NOTIFY_REQUEST_TX_POOL::ID, pool);
   CHECK(world.isAlive());
 }
 

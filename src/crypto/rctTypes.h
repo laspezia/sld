@@ -151,14 +151,14 @@ enum {
 };
 
 struct rctSigBase {
-  uint8_t type;
+  uint8_t type = RCTTypeNull;
   key message;
   ctkeyM mixRing; //the set of all pubkeys / copy
   //pairs that you mix with
   keyV pseudoOuts; //C - for simple rct
   vector<ecdhTuple> ecdhInfo;
   ctkeyV outPk;
-  xmr_amount txnFee; // contains b
+  xmr_amount txnFee = 0; // contains b
 };
 
 struct rctSigPrunable {

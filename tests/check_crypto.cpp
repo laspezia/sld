@@ -283,3 +283,48 @@ TEST("a ring is signed and a spoiled one is not believed") {
 int main() {
   return check::run();
 }
+
+// As it was before build 785, only the memory is not on the stack
+static Crypto::Hash oldTreeHash(const std::vector<Crypto::Hash>& hashes) {
+  const auto pair = [](const Crypto::Hash* two) { return Crypto::cn_fast_hash(two, 2 * sizeof *two); };
+  const size_t count = hashes.size();
+  if (count == 1) {
+    return hashes[0];
+  }
+  if (count == 2) {
+    return pair(hashes.data());
+  }
+  size_t cnt = count - 1;
+  for (size_t i = 1; i < 8 * sizeof(size_t); i <<= 1) {
+    cnt |= cnt >> i;
+  }
+  cnt &= ~(cnt >> 1);
+  std::vector<Crypto::Hash> ints(hashes.begin(), hashes.begin() + (2 * cnt - count));
+  ints.resize(cnt);
+  for (size_t i = 2 * cnt - count, j = i; j < cnt; i += 2, ++j) {
+    ints[j] = pair(&hashes[i]);
+  }
+  while (cnt > 2) {
+    cnt >>= 1;
+    for (size_t j = 0; j < cnt; ++j) {
+      ints[j] = pair(&ints[2 * j]);
+    }
+  }
+  return pair(ints.data());
+}
+
+TEST("the root of a list of payments is the same, however long the list is") {
+  std::vector<Crypto::Hash> hashes(70000);
+  for (size_t i = 0; i < hashes.size(); ++i) {
+    hashes[i] = Crypto::cn_fast_hash(&i, sizeof i);
+  }
+  std::vector<size_t> counts{1023, 1024, 1025, 65535, 65536, 65537, 70000};
+  for (size_t count = 1; count <= 300; ++count) {
+    counts.push_back(count);
+  }
+  for (size_t count : counts) {
+    Crypto::Hash root;
+    Crypto::tree_hash(hashes.data(), count, root);
+    CHECK(root == oldTreeHash(std::vector<Crypto::Hash>(hashes.begin(), hashes.begin() + count)));
+  }
+}
