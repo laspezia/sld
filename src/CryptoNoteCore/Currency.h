@@ -49,6 +49,7 @@ public:
   size_t difficultyCut() const { return m_difficultyCut; }
   size_t difficultyBlocksCount() const { return m_difficultyWindow + m_difficultyLag; }
 
+  bool depositsEnabled() const { return m_depositMaxTerm != 0; }
   uint64_t depositMinAmount() const { return m_depositMinAmount; }
   uint32_t depositMinTerm() const { return m_depositMinTerm; }
   uint32_t depositMaxTerm() const { return m_depositMaxTerm; }
@@ -98,6 +99,10 @@ public:
   bool getTransactionFee(const Transaction& tx, uint64_t & fee) const;
   uint64_t getTransactionFee(const Transaction& tx) const;
   size_t maxBlockCumulativeSize(uint64_t height) const;
+
+  bool strictRulesAt(uint32_t height) const { return height >= m_strictRulesHeight; }
+  // reward is what getBlockReward() returned: the fee is already inside
+  bool isMinerRewardValid(uint64_t minerReward, uint64_t reward, uint64_t fee, uint32_t height) const;
 
   bool constructMinerTx(uint32_t height, size_t medianSize, uint64_t alreadyGeneratedCoins, size_t currentBlockSize,
     uint64_t fee, const AccountPublicAddress& minerAddress, Transaction& tx,
@@ -168,11 +173,14 @@ private:
   size_t m_difficultyLag;
   size_t m_difficultyCut;
 
-  uint64_t m_depositMinAmount;
-  uint32_t m_depositMinTerm;
-  uint32_t m_depositMaxTerm;
-  uint64_t m_depositMinTotalRateFactor;
-  uint64_t m_depositMaxTotalRate;
+  // Soldo has no deposits. Zero means "off"; without it these fields held garbage and every node had its own rules.
+  uint64_t m_depositMinAmount = 0;
+  uint32_t m_depositMinTerm = 0;
+  uint32_t m_depositMaxTerm = 0;
+  uint64_t m_depositMinTotalRateFactor = 0;
+  uint64_t m_depositMaxTotalRate = 0;
+
+  uint32_t m_strictRulesHeight = parameters::STRICT_RULES_HEIGHT;
 
   size_t m_maxBlockSizeInitial;
   uint64_t m_maxBlockSizeGrowthSpeedNumerator;
@@ -261,6 +269,8 @@ public:
   CurrencyBuilder& depositMaxTerm(uint32_t val) { m_currency.m_depositMaxTerm = val; return *this; }
   CurrencyBuilder& depositMinTotalRateFactor(uint64_t val) { m_currency.m_depositMinTotalRateFactor = val; return *this; }
   CurrencyBuilder& depositMaxTotalRate(uint64_t val) { m_currency.m_depositMaxTotalRate = val; return *this; }
+
+  CurrencyBuilder& strictRulesHeight(uint32_t val) { m_currency.m_strictRulesHeight = val; return *this; }
 
   CurrencyBuilder& maxBlockSizeInitial(size_t val) { m_currency.m_maxBlockSizeInitial = val; return *this; }
   CurrencyBuilder& maxBlockSizeGrowthSpeedNumerator(uint64_t val) { m_currency.m_maxBlockSizeGrowthSpeedNumerator = val; return *this; }

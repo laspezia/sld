@@ -93,14 +93,16 @@ bool BinaryInputStreamSerializer::operator()(std::string& value, Common::StringV
 
   if (size > BINARY_INPUT_STREAM_SERIALIZER_MAX_STRING_SIZE) {
     throw std::runtime_error("string size is too big");
-  } else if (size > 0) {
-    std::vector<char> temp;
-    temp.resize(size);
-    checkedRead(&temp[0], size);
-    value.reserve(size);
-    value.assign(&temp[0], size);
-  } else {
-    value.clear();
+  }
+
+  // The size comes from the data: read by portions, do not allocate what was only promised.
+  const uint64_t PORTION = 64 * 1024;
+  value.clear();
+  while (value.size() < size) {
+    const size_t offset = value.size();
+    const size_t portion = static_cast<size_t>(std::min(PORTION, size - offset));
+    value.resize(offset + portion);
+    checkedRead(&value[offset], portion);
   }
 
   return true;

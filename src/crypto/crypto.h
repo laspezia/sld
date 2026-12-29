@@ -107,23 +107,15 @@ struct EllipticCurveScalar {
   public:
     typedef T result_type;
 
-#ifdef __clang__
-    constexpr static T min() {
+    // Parentheses keep the min and max macros of windows.h away.
+    static constexpr T (min)() {
       return (std::numeric_limits<T>::min)();
     }
 
-    constexpr static T max() {
+    static constexpr T (max)() {
       return (std::numeric_limits<T>::max)();
-    }
-#else
-    static T(min)() {
-      return (std::numeric_limits<T>::min)();
     }
 
-    static T(max)() {
-      return (std::numeric_limits<T>::max)();
-    }
-#endif
     typename std::enable_if<std::is_unsigned<T>::value, T>::type operator()() {
       return rand<T>();
     }

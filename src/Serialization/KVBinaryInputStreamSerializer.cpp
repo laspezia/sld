@@ -93,26 +93,38 @@ void readName(Common::IInputStream& s, std::string& name) {
   }
 }
 
-JsonValue loadValue(Common::IInputStream& stream, uint8_t type);
-JsonValue loadSection(Common::IInputStream& stream);
-JsonValue loadEntry(Common::IInputStream& stream);
-JsonValue loadArray(Common::IInputStream& stream, uint8_t itemType);
+// Our own packets are at most four levels deep. Parsing runs on a dispatcher context whose stack is only 64 KB on Linux,
+// so a peer must not be able to choose the depth of the recursion.
+const size_t MAX_DEPTH = 16;
+
+JsonValue loadValue(Common::IInputStream& stream, uint8_t type, size_t depth);
+JsonValue loadSection(Common::IInputStream& stream, size_t depth);
+JsonValue loadEntry(Common::IInputStream& stream, size_t depth);
+JsonValue loadArray(Common::IInputStream& stream, uint8_t itemType, size_t depth);
+
+void checkDepth(size_t depth) {
+  if (depth > MAX_DEPTH) {
+    throw std::runtime_error("binary storage is nested too deep");
+  }
+}
 
 
-JsonValue loadSection(Common::IInputStream& stream) {
+JsonValue loadSection(Common::IInputStream& stream, size_t depth) {
+  checkDepth(depth);
+
   JsonValue sec(JsonValue::OBJECT);
   size_t count = readVarint(stream);
   std::string name;
 
   while (count--) {
     readName(stream, name);
-    sec.insert(name, loadEntry(stream));
+    sec.insert(name, loadEntry(stream, depth));
   }
 
   return sec;
 }
 
-JsonValue loadValue(Common::IInputStream& stream, uint8_t type) {
+JsonValue loadValue(Common::IInputStream& stream, uint8_t type, size_t depth) {
   switch (type) {
   case BIN_KV_SERIALIZE_TYPE_INT64:  return readIntegerJson<int64_t>(stream);
   case BIN_KV_SERIALIZE_TYPE_INT32:  return readIntegerJson<int32_t>(stream);
@@ -125,31 +137,33 @@ JsonValue loadValue(Common::IInputStream& stream, uint8_t type) {
   case BIN_KV_SERIALIZE_TYPE_DOUBLE: return readPodJson<double>(stream);
   case BIN_KV_SERIALIZE_TYPE_BOOL:   return JsonValue(read<uint8_t>(stream) != 0);
   case BIN_KV_SERIALIZE_TYPE_STRING: return readStringJson(stream);
-  case BIN_KV_SERIALIZE_TYPE_OBJECT: return loadSection(stream);
-  case BIN_KV_SERIALIZE_TYPE_ARRAY:  return loadArray(stream, type);
+  case BIN_KV_SERIALIZE_TYPE_OBJECT: return loadSection(stream, depth + 1);
+  case BIN_KV_SERIALIZE_TYPE_ARRAY:  return loadArray(stream, type, depth + 1);
   default:
     throw std::runtime_error("Unknown data type");
     break;
   }
 }
 
-JsonValue loadEntry(Common::IInputStream& stream) {
+JsonValue loadEntry(Common::IInputStream& stream, size_t depth) {
   uint8_t type = readPod<uint8_t>(stream);
 
   if (type & BIN_KV_SERIALIZE_FLAG_ARRAY) {
     type &= ~BIN_KV_SERIALIZE_FLAG_ARRAY;
-    return loadArray(stream, type);
+    return loadArray(stream, type, depth + 1);
   }
 
-  return loadValue(stream, type);
+  return loadValue(stream, type, depth);
 }
 
-JsonValue loadArray(Common::IInputStream& stream, uint8_t itemType) {
+JsonValue loadArray(Common::IInputStream& stream, uint8_t itemType, size_t depth) {
+  checkDepth(depth);
+
   JsonValue arr(JsonValue::ARRAY);
   size_t count = readVarint(stream);
 
   while (count--) {
-    arr.pushBack(loadValue(stream, itemType));
+    arr.pushBack(loadValue(stream, itemType, depth));
   }
 
   return arr;
@@ -169,7 +183,7 @@ JsonValue parseBinary(Common::IInputStream& stream) {
     throw std::runtime_error("Unknown binary storage format version");
   }
 
-  return loadSection(stream);
+  return loadSection(stream, 0);
 }
 
 }

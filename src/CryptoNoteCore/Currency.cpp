@@ -387,7 +387,20 @@ bool Currency::getBlockReward(size_t medianSize, size_t currentBlockSize, uint64
 	return true;
 }
 // --------------------------------///
+bool Currency::isMinerRewardValid(uint64_t minerReward, uint64_t reward, uint64_t fee, uint32_t height) const {
+  if (strictRulesAt(height)) {
+    return minerReward == reward;
+  }
+
+  // The rule the network has lived by since the start, kept so that old blocks stay valid.
+  return minerReward >= reward && minerReward <= reward + fee;
+}
+// --------------------------------///
 uint64_t Currency::calculateInterest(uint64_t amount, uint32_t term) const {
+  if (!depositsEnabled()) {
+    return 0;
+  }
+
   assert(m_depositMinTerm <= term && term <= m_depositMaxTerm);
   assert(static_cast<uint64_t>(term)* m_depositMaxTotalRate > m_depositMinTotalRateFactor);
 

@@ -71,7 +71,8 @@ bool Checkpoints::is_alternative_block_allowed(uint32_t  blockchain_height,
                                                uint32_t  block_height) const {
 	if (0 == block_height) return false;
 
-	if (block_height<blockchain_height-parameters::CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW) 
+	// Addition, not subtraction: on a chain shorter than the window the difference wrapped around and refused every block.
+	if (uint64_t(block_height) + parameters::CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW < blockchain_height) 
 		{
 			//it's too late, dude, the train left.
 			logger(Logging::ERROR, Logging::RED) 

@@ -28,9 +28,14 @@ serializeAsBinary(std::vector<T>& value, Common::StringView name, CryptoNote::IS
   std::string blob;
   if (serializer.type() == ISerializer::INPUT) {
     serializer.binary(blob, name);
+    // The peer chooses the size: a trailing piece of an element would be copied past the end of the vector.
+    if (blob.size() % sizeof(T) != 0) {
+      throw std::runtime_error("binary array size is not a multiple of the element size");
+    }
+
     value.resize(blob.size() / sizeof(T));
-    if (blob.size()) {
-      memcpy(&value[0], blob.data(), blob.size());
+    if (!blob.empty()) {
+      memcpy(value.data(), blob.data(), blob.size());
     }
   } else {
     if (!value.empty()) {
@@ -47,11 +52,14 @@ serializeAsBinary(std::list<T>& value, Common::StringView name, CryptoNote::ISer
   if (serializer.type() == ISerializer::INPUT) {
     serializer.binary(blob, name);
 
-    size_t count = blob.size() / sizeof(T);
-    const T* ptr = reinterpret_cast<const T*>(blob.data());
+    if (blob.size() % sizeof(T) != 0) {
+      throw std::runtime_error("binary array size is not a multiple of the element size");
+    }
 
-    while (count--) {
-      value.push_back(*ptr++);
+    for (size_t offset = 0; offset < blob.size(); offset += sizeof(T)) {
+      T item;
+      memcpy(&item, blob.data() + offset, sizeof(T));
+      value.push_back(item);
     }
   } else {
     if (!value.empty()) {
@@ -74,10 +82,17 @@ bool serializeContainer(Cont& value, Common::StringView name, CryptoNote::ISeria
     return false;
   }
 
-  value.resize(size);
-
-  for (auto& item : value) {
-    serializer(const_cast<typename Cont::value_type&>(item), "");
+  if (serializer.type() == ISerializer::INPUT) {
+    // The size comes from the data: grow while elements really arrive, do not allocate what was only promised.
+    value.clear();
+    while (size--) {
+      value.emplace_back();
+      serializer(value.back(), "");
+    }
+  } else {
+    for (auto& item : value) {
+      serializer(const_cast<typename Cont::value_type&>(item), "");
+    }
   }
 
   serializer.endArray();

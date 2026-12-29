@@ -1,6 +1,7 @@
 // Copyright (c) 2018, The TurtleCoin Developers
 ////////////////////////////////////////////////////////////////////////////
 
+#include <chrono>
 #include <hdwallet/hdwallet.h>
 
 #include <boost/algorithm/string.hpp>

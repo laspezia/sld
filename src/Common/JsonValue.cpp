@@ -681,7 +681,42 @@ std::string readStringToken(std::istream& in) {
 }
 
 
+namespace {
+
+// The RPC of a public node parses JSON of strangers: the depth of the recursion must not be theirs to choose.
+// The counter lives in the stream because the parser calls itself through operator>>.
+const long MAX_JSON_DEPTH = 32;
+
+class DepthGuard {
+public:
+  explicit DepthGuard(std::istream& in) : depth(in.iword(slot())) {
+    if (depth >= MAX_JSON_DEPTH) {
+      throw std::runtime_error("Unable to parse: nested too deep");
+    }
+
+    ++depth;
+  }
+
+  ~DepthGuard() {
+    --depth;
+  }
+
+  DepthGuard(const DepthGuard&) = delete;
+  DepthGuard& operator=(const DepthGuard&) = delete;
+
+private:
+  static int slot() {
+    static const int index = std::ios_base::xalloc();
+    return index;
+  }
+
+  long& depth;
+};
+
+}
+
 std::istream& operator>>(std::istream& in, JsonValue& jsonValue) {
+  const DepthGuard guard(in);
   char c = readNonWsChar(in);
 
   if (c == '[') {

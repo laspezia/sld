@@ -32,7 +32,7 @@ namespace CryptoNote
 
 		const uint64_t COIN                                          = UINT64_C(100000000);// COIN - number of smallest units in one coin
 		const uint64_t MINIMUM_FEE                                   = UINT64_C(1);// Transactions with less than this fee wouldn’t be accepted by daemons
-		const uint64_t DEFAULT_DUST_THRESHOLD                        = UINT64_C(2);//The amount bellow this value will be considered as dust: ZZP=1, SLD=2
+		const uint64_t DEFAULT_DUST_THRESHOLD                        = UINT64_C(1000000);//The amount bellow this value will be considered as dust: ZZP=1, SLD=2
 
 		const uint64_t REAL_COINS_LIMITED_Z                          = UINT64_C(10000000);//Total amount of coins mineable with full reward
 		const uint64_t REAL_COINS_LOWSPEED_Z                         = UINT64_C(2500000);//Total amount of coins mineable with limited reward
@@ -78,6 +78,15 @@ namespace CryptoNote
 
 		const uint64_t CRYPTONOTE_MEMPOOL_TX_LIVETIME                = (60 * 60 * 4); //seconds, 4 hours
 		const uint64_t CRYPTONOTE_MEMPOOL_TX_FROM_ALT_BLOCK_LIVETIME = (60 * 60 * 8); //seconds, 8 hours
+		// Limits of this node's own pool, not of a block: a block with a bigger transaction is still accepted.
+		const std::size_t   MEMPOOL_TX_COUNT_LIMIT                       = 10000;
+		const std::size_t   MEMPOOL_TX_BYTES_LIMIT                       = 64 * 1024 * 1024;
+		const std::size_t   MEMPOOL_TX_EXTRA_LIMIT                       = 16 * 1024;
+
+		// Exact miner reward and no repeated ring members. Other blocks were allowed before, so the height is set only
+		// after the whole chain has been checked and the nodes have been updated.
+		const uint32_t STRICT_RULES_HEIGHT                           = 0xFFFFFFFF;
+
 		const uint64_t CRYPTONOTE_NUMBER_OF_PERIODS_TO_FORGET_TX_DELETED_FROM_POOL = 7;  // CRYPTONOTE_NUMBER_OF_PERIODS_TO_FORGET_TX_DELETED_FROM_POOL * CRYPTONOTE_MEMPOOL_TX_LIVETIME = time to forget tx
 
 		const std::size_t   FUSION_TX_MAX_SIZE                            = CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE * 30 / 100;
@@ -536,7 +545,6 @@ __attribute__((unused))
 		{ 9450000,	"6ecd4e8307a3cc186b91bd44af11aadef17b73c05e70574982ca055881ce47af" },
 		{ 9475000,	"b4292c8dae7f4de82bde6f2587bcb091f1a554dcce54a9f598776ea22c4e7623" },
 		{ 9500000,	"680ced9c17d2b12a50643579993764bb285a07d23c651511a8781e2c4b366f9b" },
-		
 	};
 
 } // CryptoNote

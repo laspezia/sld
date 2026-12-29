@@ -331,6 +331,30 @@ bool checkMultisignatureInputsDiff(const TransactionPrefix& tx) {
   return true;
 }
 
+bool hasDepositTerm(const TransactionPrefix& tx) {
+  const auto depositInput = [](const TransactionInput& in) {
+    return in.type() == typeid(MultisignatureInput) && ::boost::get<MultisignatureInput>(in).term != 0;
+  };
+  const auto depositOutput = [](const TransactionOutput& out) {
+    return out.target.type() == typeid(MultisignatureOutput) && ::boost::get<MultisignatureOutput>(out.target).term != 0;
+  };
+
+  return std::any_of(tx.inputs.begin(), tx.inputs.end(), depositInput) ||
+    std::any_of(tx.outputs.begin(), tx.outputs.end(), depositOutput);
+}
+
+// The first index is absolute, the others are distances from the previous one: zero means the same output again.
+bool hasDuplicateRingMembers(const TransactionPrefix& tx) {
+  return std::any_of(tx.inputs.begin(), tx.inputs.end(), [](const TransactionInput& in) {
+    if (in.type() != typeid(KeyInput)) {
+      return false;
+    }
+
+    const auto& offsets = ::boost::get<KeyInput>(in).outputIndexes;
+    return offsets.size() > 1 && std::find(offsets.begin() + 1, offsets.end(), 0u) != offsets.end();
+  });
+}
+
 bool check_money_overflow(const TransactionPrefix &tx) {
   return check_inputs_overflow(tx) && check_outs_overflow(tx);
 }

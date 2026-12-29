@@ -171,6 +171,20 @@ namespace CryptoNote {
 		}
     }
 
+    if (!keptByBlock) {
+      if (tx.extra.size() > parameters::MEMPOOL_TX_EXTRA_LIMIT) {
+        logger(INFO) << "Transaction extra is too big: " << tx.extra.size() << " bytes, tx = " << id;
+        tvc.m_verification_failed = true;
+        return false;
+      }
+
+      if (hasDuplicateRingMembers(tx)) {
+        logger(INFO) << "Transaction names the same output twice in one ring, tx = " << id;
+        tvc.m_verification_failed = true;
+        return false;
+      }
+    }
+
     BlockInfo maxUsedBlock;
 
     // check inputs
@@ -220,13 +234,23 @@ namespace CryptoNote {
       txd.maxUsedBlock = maxUsedBlock;
       txd.lastFailedBlock.clear();
 
+      if (!keptByBlock && !makeRoomFor(txd)) {
+        logger(INFO) << "Pool is full, transaction is not better than those already here: " << id;
+        tvc.m_verification_failed = false;
+        tvc.m_should_be_relayed = false;
+        tvc.m_added_to_pool = false;
+        return true;
+      }
+
+      const auto receiveTime = txd.receiveTime;
       auto txd_p = m_transactions.insert(std::move(txd));
       if (!(txd_p.second)) {
         logger(ERROR, BRIGHT_RED) << "transaction already exists at inserting in memory pool";
         return false;
       }
-      m_paymentIdIndex.add(txd.tx);
-      m_timestampIndex.add(txd.receiveTime, txd.id);
+      m_totalBlobSize += blobSize;
+      m_paymentIdIndex.add(tx);
+      m_timestampIndex.add(receiveTime, id);
 
       if (ttl.ttl != 0) {
         m_ttlIndex.emplace(std::make_pair(id, ttl.ttl));
@@ -468,6 +492,7 @@ namespace CryptoNote {
       logger(ERROR) << "Failed to load memory pool from file " << state_file_path;
 
       m_transactions.clear();
+      m_totalBlobSize = 0;
       m_spent_key_images.clear();
       m_spentOutputs.clear();
 
@@ -599,7 +624,49 @@ namespace CryptoNote {
     return true;
   }
 
+  // Frees the place by dropping the least profitable transactions, but only for a more profitable newcomer:
+  // otherwise a flood of the cheapest ones would push out everybody else.
+  bool tx_memory_pool::makeRoomFor(const TransactionDetails& txd) {
+    const auto fits = [&](size_t count, size_t bytes) {
+      return count < parameters::MEMPOOL_TX_COUNT_LIMIT && bytes + txd.blobSize <= parameters::MEMPOOL_TX_BYTES_LIMIT;
+    };
+
+    size_t count = m_transactions.size();
+    size_t bytes = m_totalBlobSize;
+    if (fits(count, bytes)) {
+      return true;
+    }
+
+    const TransactionPriorityComparator better;
+    std::vector<Crypto::Hash> victims;
+    for (auto it = m_fee_index.rbegin(); it != m_fee_index.rend() && !fits(count, bytes); ++it) {
+      if (it->keptByBlock) {
+        continue;
+      }
+
+      if (!better(txd, *it)) {
+        return false;
+      }
+
+      victims.push_back(it->id);
+      --count;
+      bytes -= it->blobSize;
+    }
+
+    if (!fits(count, bytes)) {
+      return false;
+    }
+
+    for (const auto& victim : victims) {
+      logger(DEBUGGING) << "Tx " << victim << " removed from full tx pool";
+      removeTransaction(m_transactions.find(victim));
+    }
+
+    return true;
+  }
+
   tx_memory_pool::tx_container_t::iterator tx_memory_pool::removeTransaction(tx_memory_pool::tx_container_t::iterator i) {
+    m_totalBlobSize -= i->blobSize;
     removeTransactionInputs(i->id, i->tx, i->keptByBlock);
     m_paymentIdIndex.remove(i->tx);
     m_timestampIndex.remove(i->receiveTime, i->id);
@@ -701,7 +768,9 @@ namespace CryptoNote {
 
   void tx_memory_pool::buildIndices() {
     std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
+    m_totalBlobSize = 0;
     for (auto it = m_transactions.begin(); it != m_transactions.end(); it++) {
+      m_totalBlobSize += it->blobSize;
       m_paymentIdIndex.add(it->tx);
       m_timestampIndex.add(it->receiveTime, it->id);
 

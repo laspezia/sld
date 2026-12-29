@@ -1363,6 +1363,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
       }
 //zz
 
+
     if (!check_outs_valid (b.baseTransaction))
       {
 	logger (INFO, BRIGHT_RED) << "miner transaction have invalid outputs";
@@ -1419,25 +1420,25 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
     if (last_BlockHash != NULL_HASH)
       {				//don't check genesis block
 
-	if (reward + fee < minerReward)
+	if (!m_currency.isMinerRewardValid (minerReward, reward, fee, height))
 	  {
 	    logger (ERROR, BRIGHT_RED)
-	      << "Coinbase transaction spend too much money: "
-	      << m_currency.formatAmount (minerReward)
-	      << ", block reward is " << m_currency.formatAmount (reward);
+	      << "Coinbase transaction at height " << height
+	      << " takes " << m_currency.formatAmount (minerReward)
+	      << ", block reward is " << m_currency.formatAmount (reward)
+	      << ", fee is " << m_currency.formatAmount (fee);
 
 	    return false;
-
 	  }
-	else if (minerReward < reward)
-	  {
-	    logger (ERROR, BRIGHT_RED)
-	      <<
-	      "Coinbase transaction doesn't use full amount of block reward: spent "
-	      << m_currency.formatAmount (minerReward) << ", block reward is "
-	      << m_currency.formatAmount (reward);
 
-	    return false;
+	if (minerReward != reward)
+	  {
+	    // Accepted only because the strict rules have not started yet. The line is what a replay of the chain looks for.
+	    logger (WARNING, BRIGHT_YELLOW)
+	      << "INEXACT REWARD at height " << height
+	      << ": taken " << m_currency.formatAmount (minerReward)
+	      << ", due " << m_currency.formatAmount (reward)
+	      << ", fee " << m_currency.formatAmount (fee);
 	  }
       }
 //zz
@@ -3035,6 +3036,15 @@ bool Blockchain::pushBlock(const Block& blockData, const Crypto::Hash& id, block
 		    BRIGHT_WHITE) << "Block " << blockHash <<
 	      " can't contain transaction " << tx_id <<
 	      " because it has invalid version " << transactions[i].version;
+	  }
+
+	if (m_currency.strictRulesAt (block.height)
+	    && hasDuplicateRingMembers (transactions[i]))
+	  {
+	    isTransactionValid = false;
+	    logger (INFO,
+		    BRIGHT_WHITE) << "Block " << blockHash <<
+	      " has a transaction with repeated ring members: " << tx_id;
 	  }
 
 	if (!checkTransactionInputs (transactions[i]))

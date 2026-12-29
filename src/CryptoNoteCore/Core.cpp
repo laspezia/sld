@@ -236,6 +236,11 @@ bool core::check_tx_semantic(const Transaction& tx, bool keeped_by_block) {
 		return false;
 	}
 
+	if (!m_currency.depositsEnabled() && hasDepositTerm(tx)) {
+		logger(ERROR) << "tx with a deposit, there are no deposits in this coin, rejected for tx id= " << getObjectHash(tx);
+		return false;
+	}
+
 	std::string errmsg;
 	if (!check_outs_valid(tx, &errmsg)) {
 		logger(ERROR) << "tx with invalid outputs, rejected for tx id= " << getObjectHash(tx) << ": " << errmsg;
