@@ -173,7 +173,9 @@ private:
   Position link(Place<Node> place) { return Traits::insert(m_tree, place); }
   void unlink(Position position) { m_tree.erase(position); }
 
-  // The value has been changed in its place. The iterators to it stay good.
+  static bool isKeyTheSame(const T& before, const T& after) { return Traits::equal(Traits::key(before), Traits::key(after)); }
+
+  // The key has been changed in its place. The iterators to it stay good.
   void restore(Place<Node> place) {
     Position& position = std::get<Number>(place->positions);
     if (Traits::isInOrder(m_tree, position)) {
@@ -205,6 +207,8 @@ struct OrderedTraits {
   };
 
   static decltype(auto) key(const T& value) { return keyOf<T, Key>(value); }
+  template <typename K>
+  static bool equal(const K& a, const K& b) { return !Compare()(a, b) && !Compare()(b, a); }
 
   template <typename Tree, typename K>
   static auto range(Tree& tree, const K& key) { return tree.equal_range(key); }
@@ -244,6 +248,7 @@ struct HashedTraits {
 
   static decltype(auto) key(const T& value) { return keyOf<T, Key>(value); }
   static bool same(const Place<Node>& place, const KeyType& key) { return keyOf<T, Key>(place->value) == key; }
+  static bool equal(const KeyType& a, const KeyType& b) { return a == b; }
 
   template <typename Tree>
   static auto range(Tree& tree, const KeyType& key) {
@@ -271,17 +276,9 @@ struct HashedTraits {
     return from == to ? tree.insert(std::move(handle)) : tree.insert(to, std::move(handle));
   }
 
-  // Strictly between other hashes, or next to an equal key
+  // A new key is looked for a new place: whether equal ones are near cannot be told by the neighbours when hashes coincide
   template <typename Tree, typename Position>
-  static bool isInOrder(Tree& tree, Position position) {
-    const size_t hash = hashOf(*position);
-    const auto fits = [&](Position neighbour, bool before) {
-      const size_t other = hashOf(*neighbour);
-      return before ? other < hash : other > hash;
-    };
-    return (position == tree.begin() || fits(std::prev(position), true)) &&
-      (std::next(position) == tree.end() || fits(std::next(position), false));
-  }
+  static bool isInOrder(Tree&, Position) { return false; }
 };
 
 template <typename Owner, typename Node, typename T, size_t Number>
@@ -363,6 +360,7 @@ private:
       std::get<Number>(m_places[i]->positions) = i;
     }
   }
+  static bool isKeyTheSame(const T&, const T&) { return true; }
   void restore(Place<Node>) {}
   void swapContents(SequenceIndex& other) { m_places.swap(other.m_places); }
   void forgetAll() { m_places.clear(); }
@@ -535,8 +533,14 @@ private:
     m_nodes.erase(place);
   }
 
-  void restore(Place place) {
-    forEachIndex([&]<size_t Number>() { std::get<Number>(m_indexes).restore(place); });
+  // A value keeps its place among the equal ones if its key has not changed: they may be changed one after another in a loop
+  void restore(Place place, const T& before) {
+    forEachIndex([&]<size_t Number>() {
+      auto& index = std::get<Number>(m_indexes);
+      if (!index.isKeyTheSame(before, place->value)) {
+        index.restore(place);
+      }
+    });
   }
 
   bool replaceAt(Place place, T value) {
@@ -544,15 +548,16 @@ private:
     if (clash(value, &*place, other)) {
       return false;
     }
-    place->value = std::move(value);
-    restore(place);
+    std::swap(place->value, value);
+    restore(place, value);
     return true;
   }
 
   template <typename Change>
   bool modifyAt(Place place, Change& change) {
+    const T before = place->value;
     change(place->value);
-    restore(place);
+    restore(place, before);
     Place other;
     if (clash(place->value, &*place, other)) {
       remove(place);

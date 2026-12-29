@@ -225,4 +225,46 @@ TEST("a set finds its values by every index after any changes") {
   }
 }
 
+TEST("equal values may be changed one after another") {
+  Items items;
+  for (int id = 0; id < 30; ++id) {
+    items.push_back({id, id % 3 * 5, id % 2});  // all groups have the same hash
+  }
+  const auto ids = [&](auto range) {
+    std::vector<int> result;
+    for (auto it = range.first; it != range.second; ++it) {
+      result.push_back(it->id);
+    }
+    return result;
+  };
+  const std::vector<int> group = ids(items.get<ByGroup>().equal_range(5));
+  REQUIRE(group.size() == 10);
+  const auto range = items.get<ByGroup>().equal_range(5);
+  size_t changed = 0;
+  for (auto it = range.first; it != range.second; ++it) {
+    REQUIRE(++changed <= group.size());
+    Item item = *it;
+    item.height += 10;
+    if (changed % 2 == 0) {
+      REQUIRE(items.get<ByGroup>().replace(it, item));
+    } else {
+      REQUIRE(items.get<ByGroup>().modify(it, [](Item& value) { value.height += 10; }));
+    }
+  }
+  CHECK(changed == group.size() && ids(items.get<ByGroup>().equal_range(5)) == group);
+  CHECK(items.get<ByHeight>().count(10) + items.get<ByHeight>().count(11) == group.size());
+
+  // The same by an index with an order
+  const std::vector<int> high = ids(items.get<ByHeight>().equal_range(10));
+  const auto highRange = items.get<ByHeight>().equal_range(10);
+  changed = 0;
+  for (auto it = highRange.first; it != highRange.second; ++it) {
+    REQUIRE(++changed <= high.size());
+    Item item = *it;
+    item.group = 7;
+    REQUIRE(items.get<ByHeight>().replace(it, item));
+  }
+  CHECK(changed == high.size() && ids(items.get<ByHeight>().equal_range(10)) == high && items.get<ByGroup>().count(7) == high.size());
+}
+
 int main() { return check::run(); }

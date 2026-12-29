@@ -385,6 +385,79 @@ TEST("a wallet with many addresses keeps them apart and is read back") {
   proxy.shutdown();
 }
 
+// On this trick exchanges have lost money: every payment is real, every one looks like a deposit, but all of them are one coin
+TEST("payments sent to one and the same key are one payment") {
+  Node node("twins");
+  Ready ready(node);
+  InProcessNode proxy(*node.node, ready);
+  std::promise<std::error_code> started;
+  proxy.init([&](std::error_code result) { started.set_value(result); });
+  require(!started.get_future().get(), "the node answers wallets");
+
+  System::Dispatcher dispatcher;
+  const auto settle = [&](auto condition) {
+    return wait([&] {
+      System::Timer(dispatcher).sleep(20ms);
+      return condition();
+    });
+  };
+  const AccountKeys shop = newAccount();
+  const AccountKeys thief = newAccount();
+  const std::vector<Coin> coins = enrich(node, thief);
+  const uint64_t amount = coins[0].amount - node.currency.minimumFee();
+  WalletLegacy ordinary(node.currency, proxy);
+  ordinary.initWithKeys(shop, "o");
+  WalletGreen container(dispatcher, node.currency, proxy);
+  container.initializeWithViewKey(shop.viewSecretKey, "c");
+  const std::string address = container.createAddress_WG(shop.spendSecretKey);
+
+  const Transaction payment = pay(thief, coins[0], shop.address, node.currency.minimumFee());
+  const Transaction second = twin(payment, thief, coins[1]);
+  const Transaction third = twin(payment, thief, coins[2]);
+  const auto amounts = [&](const Transaction& tx) {
+    const Crypto::Hash hash = getObjectHash(tx);
+    int64_t inOrdinary = -1;
+    for (size_t i = 0; i < ordinary.getTransactionCount(); ++i) {
+      WalletLegacyTransaction info;
+      if (ordinary.getTransaction(i, info) && info.hash == hash) {
+        inOrdinary = info.totalAmount;
+      }
+    }
+    int64_t inContainer = -1;
+    for (size_t i = 0; i < container.getTransactionCount(); ++i) {
+      if (container.getTransaction(i).hash == hash) {
+        inContainer = container.getTransaction(i).totalAmount;
+      }
+    }
+    return std::make_pair(inOrdinary, inContainer);
+  };
+  const auto are = [](int64_t value) { return std::make_pair(value, value); };
+  const int64_t whole = static_cast<int64_t>(amount);
+
+  // The second one waits in the pool while the first one is already in a block
+  CHECK(node.send(payment).m_added_to_pool);
+  node.mine(thief.address);
+  CHECK(settle([&] { return amounts(payment) == are(whole); }));
+  CHECK(node.send(second).m_added_to_pool);
+  CHECK(settle([&] { return amounts(second) == are(0); }));
+  node.mine(thief.address);
+  CHECK(node.send(third).m_added_to_pool);
+  node.mine(thief.address, UNLOCK);
+  CHECK(settle([&] { return container.getActualBalance() == amount && ordinary.actualBalance() == amount; }));
+  CHECK(container.getPendingBalance() == 0 && ordinary.pendingBalance() == 0);
+  CHECK(settle([&] { return amounts(third) == are(0); }));
+  CHECK(amounts(payment) == are(whole) && amounts(second) == are(0));
+
+  // And the coin can be spent
+  WalletLegacyTransfer transfer{node.currency.accountAddressAsString(thief.address), whole / 2};
+  ordinary.sendTransaction(transfer, 10000000, "", 0);
+  CHECK(settle([&] { return node.pool() == 1; }));
+
+  container.shutdown();
+  ordinary.shutdown();
+  proxy.shutdown();
+}
+
 TEST("the service writes a new address to the disk before it tells it, and keeps the old container") {
   Node node("service");
   Ready ready(node);

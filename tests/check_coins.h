@@ -202,6 +202,21 @@ inline Transaction pay(const AccountKeys& owner, const Coin& coin, const Account
   return spend(owner, coin, {{coin.amount - fee, to}}, others);
 }
 
+// The same outputs, key for key, paid with another coin. Only one of the two payments can ever be spent.
+inline Transaction twin(const Transaction& payment, const AccountKeys& owner, const Coin& coin) {
+  Transaction result = payment;
+  KeyPair ephemeral;
+  KeyInput input;
+  input.amount = coin.amount;
+  input.outputIndexes = {coin.globalIndex};
+  require(generate_key_image_helper(owner, coin.transactionKey, coin.indexInTransaction, ephemeral, input.keyImage), "the coin has its image");
+  result.inputs = {input};
+  result.signatures.assign(1, std::vector<Crypto::Signature>(1));
+  Crypto::generate_ring_signature(getObjectHash(static_cast<const TransactionPrefix&>(result)), input.keyImage, {&coin.key}, ephemeral.secretKey, 0,
+    result.signatures[0].data());
+  return result;
+}
+
 inline Coin biggest(const std::vector<Coin>& coins) {
   require(!coins.empty(), "there is a coin");
   return *std::max_element(coins.begin(), coins.end(), [](const Coin& a, const Coin& b) { return a.amount < b.amount; });

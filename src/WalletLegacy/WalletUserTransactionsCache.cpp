@@ -331,6 +331,10 @@ std::deque<std::unique_ptr<WalletLegacyEvent>> WalletUserTransactionsCache::onTr
     tr.blockHeight = txInfo.blockHeight;
     tr.timestamp = txInfo.timestamp;
     tr.state = WalletLegacyTransactionState::Active;
+    if (tr.firstTransferId == WALLET_LEGACY_INVALID_TRANSFER_ID) {
+      // Not sent from here. In the pool it could look like money and turn out to be a copy of another payment.
+      tr.totalAmount = txBalance;
+    }
     // notification event
     events.push_back(std::unique_ptr<WalletLegacyEvent>(new WalletTransactionUpdatedEvent(id)));
 

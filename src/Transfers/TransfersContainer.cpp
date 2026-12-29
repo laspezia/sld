@@ -694,22 +694,24 @@ bool TransfersContainer::getTransactionInformation(const Crypto::Hash& transacti
   info = *it;
 
   if (amountOut != nullptr) {
+    // Several outputs with one key are one coin: only one of them can be spent. Who sends a payment again to the same key
+    // burns his money, but the receiver must not credit him for it.
     *amountOut = 0;
 
     if (info.blockHeight == WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT) {
       auto unconfirmedOutputsRange = m_unconfirmedTransfers.get<ContainingTransactionIndex>().equal_range(transactionHash);
       for (auto it = unconfirmedOutputsRange.first; it != unconfirmedOutputsRange.second; ++it) {
-        *amountOut += it->amount;
+        *amountOut += it->visible ? it->amount : 0;
       }
     } else {
       auto availableOutputsRange = m_availableTransfers.get<ContainingTransactionIndex>().equal_range(transactionHash);
       for (auto it = availableOutputsRange.first; it != availableOutputsRange.second; ++it) {
-        *amountOut += it->amount;
+        *amountOut += it->visible ? it->amount : 0;
       }
 
       auto spentOutputsRange = m_spentTransfers.get<ContainingTransactionIndex>().equal_range(transactionHash);
       for (auto it = spentOutputsRange.first; it != spentOutputsRange.second; ++it) {
-        *amountOut += it->amount;
+        *amountOut += it->visible ? it->amount : 0;
       }
     }
   }
