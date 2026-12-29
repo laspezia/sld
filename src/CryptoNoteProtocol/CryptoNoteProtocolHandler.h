@@ -77,6 +77,7 @@ namespace CryptoNote
     // --------------------------------
 
     uint32_t get_current_blockchain_height();
+    bool isPossibleHeight(uint32_t height, const CryptoNoteConnectionContext& context);
     bool request_missing_objects(CryptoNoteConnectionContext& context);
   void requestBlocks(CryptoNoteConnectionContext& context);
     bool on_connection_synchronized();

@@ -186,15 +186,23 @@ uint32_t CryptoNoteProtocolHandler::get_current_blockchain_height() {
 	return height;
 }
 // --------------------------------
+// The height is only a claim, but it is shown as the height of the network, and a wallet waits for it. The chain cannot
+// be twice as long as its age allows.
+bool CryptoNoteProtocolHandler::isPossibleHeight(uint32_t height, const CryptoNoteConnectionContext& context) {
+  const uint64_t now = static_cast<uint64_t>(time(nullptr));
+  const uint64_t age = now - std::min<uint64_t>(FIRST_BLOCK_TIMESTAMP_Z, now);
+  if (height == 0 || (height > 2 * age / m_currency.difficultyTarget() && height > get_current_blockchain_height() + 1000000)) {
+    logger(Logging::DEBUGGING) << context << "claims an impossible height " << height;
+    return false;
+  }
+  return true;
+}
+// --------------------------------
 bool CryptoNoteProtocolHandler::process_payload_sync_data(const CORE_SYNC_DATA& hshd, CryptoNoteConnectionContext& context, bool is_inital) {
   if (context.m_state == CryptoNoteConnectionContext::state_befor_handshake && !is_inital)
     return true;
 
-  // The height is only a claim, but it is shown as the height of the network, and a wallet waits for it. The chain cannot
-  // be twice as long as its age allows.
-  const uint64_t age = static_cast<uint64_t>(time(nullptr)) - std::min<uint64_t>(FIRST_BLOCK_TIMESTAMP_Z, time(nullptr));
-  if (hshd.current_height == 0 || (hshd.current_height > 2 * age / m_currency.difficultyTarget() && hshd.current_height > get_current_blockchain_height() + 1000000)) {
-    logger(Logging::DEBUGGING) << context << "claims an impossible height " << hshd.current_height;
+  if (!isPossibleHeight(hshd.current_height, context)) {
     return false;
   }
 
@@ -284,6 +292,10 @@ int CryptoNoteProtocolHandler::handle_notify_new_block(int command, NOTIFY_NEW_B
 	logger(Logging::TRACE) << context << "NOTIFY_NEW_BLOCK (hop " << arg.hop << ")";
 //	logger(Logging::INFO) << context << "NOTIFY_NEW_BLOCK [hop " << arg.hop << "]";
 
+	if (!isPossibleHeight(arg.current_blockchain_height, context)) {
+		context.misbehaved();
+		return 1;
+	}
 	updateObservedHeight(arg.current_blockchain_height, context);
 
 	context.m_remote_blockchain_height = arg.current_blockchain_height;
@@ -422,6 +434,10 @@ int CryptoNoteProtocolHandler::handle_response_get_objects(int command, NOTIFY_R
   std::unordered_set<Crypto::Hash> requested = std::move(context.m_requests.front());
   context.m_requests.pop_front();
 
+  if (!isPossibleHeight(arg.current_blockchain_height, context)) {
+    context.misbehaved();
+    return 1;
+  }
   if (context.m_last_response_height > arg.current_blockchain_height) {
     logger(Logging::ERROR) << context << "sent wrong NOTIFY_HAVE_OBJECTS: arg.m_current_blockchain_height=" << arg.current_blockchain_height
       << " < m_last_response_height=" << context.m_last_response_height << ", dropping connection";
@@ -711,7 +727,7 @@ int CryptoNoteProtocolHandler::handle_response_chain_entry(int command, NOTIFY_R
     return 1;                                                                      
   }                                                                                
 
-  if (arg.m_block_ids.size() > BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT || arg.total_height == 0 ||
+  if (arg.m_block_ids.size() > BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT || !isPossibleHeight(arg.total_height, context) ||
       arg.start_height + uint64_t(arg.m_block_ids.size()) - 1 > arg.total_height) {
     logger(Logging::ERROR) << context << "sent wrong NOTIFY_RESPONSE_CHAIN_ENTRY, with m_total_height=" << arg.total_height
       << ", m_start_height=" << arg.start_height << ", m_block_ids.size()=" << arg.m_block_ids.size();

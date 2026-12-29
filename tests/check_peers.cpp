@@ -332,6 +332,14 @@ TEST("a second handshake, too many blocks and an impossible height close the con
   COMMAND_HANDSHAKE::response ignored;
   liar.introduce(ignored);
   CHECK(liar.isClosed());
+
+  // The same lie told later, with a new block
+  Stranger patient(node, V4);
+  CHECK(patient.introduceTo(node));
+  NOTIFY_NEW_BLOCK::request news{};
+  news.current_blockchain_height = 4000000000u;
+  patient.notify<NOTIFY_NEW_BLOCK>(news);
+  CHECK(patient.isClosed());
   CHECK(node.protocol.getObservedHeight() < 10);
   CHECK(soon([&] { return node.server.get_connections_count() == 0; }));
   CHECK(node.protocol.getPeerCount() == 0);
