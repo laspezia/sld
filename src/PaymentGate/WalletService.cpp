@@ -514,13 +514,13 @@ std::error_code WalletService::replaceWithNewWallet(const std::string& viewSecre
 
     Crypto::SecretKey viewSecretKey;
     if (!Common::podFromHex(viewSecretKeyText, viewSecretKey)) {
-      logger(Logging::WARNING) << "Cannot restore view secret key: " << viewSecretKeyText;
+      logger(Logging::WARNING) << "Wrong format of a secret view key";
       return make_error_code(CryptoNote::error::WalletServiceErrorCode::WRONG_KEY_FORMAT);
     }
 
     Crypto::PublicKey viewPublicKey;
     if (!Crypto::secret_key_to_public_key(viewSecretKey, viewPublicKey)) {
-      logger(Logging::WARNING) << "Cannot derive view public key, wrong secret key: " << viewSecretKeyText;
+      logger(Logging::WARNING) << "Cannot derive view public key, wrong secret key";
       return make_error_code(CryptoNote::error::WalletServiceErrorCode::WRONG_KEY_FORMAT);
     }
 
@@ -537,76 +537,58 @@ std::error_code WalletService::replaceWithNewWallet(const std::string& viewSecre
   return std::error_code();
 }
 //----------------------------------------------------------------------------------------------------------------------
-std::error_code WalletService::createAddress(const std::string& spendSecretKeyText, bool reset, std::string& address) {
+// A payment that waits for its block has none
+uint32_t WalletService::confirmationsOf(uint32_t blockIndex) const {
+	const uint32_t blocks = wallet.getBlockCount();
+	return blockIndex < blocks ? blocks - blockIndex : 0;
+}
+//----------------------------------------------------------------------------------------------------------------------
+// An address told to a customer has to outlive a crash: its key is nowhere but in the file of the wallet
+std::error_code WalletService::createAndSave(const std::function<std::string()>& create, std::string& address) {
 	try {
 		System::EventLock lk(readyEvent);
-
 		logger(Logging::DEBUGGING) << "Creating address";
-//zz
-		saveWallet();
-//zz
 
-		Crypto::SecretKey secretKey;
-		
-		if (!Common::podFromHex(spendSecretKeyText, secretKey)) {
-			logger(Logging::WARNING) << "Wrong key format: " << spendSecretKeyText;
-			return make_error_code(CryptoNote::error::WalletServiceErrorCode::WRONG_KEY_FORMAT);
+		const std::string created = create();
+		try {
+			saveWallet();
+		} catch (const std::exception&) {
+			wallet.deleteAddress(created);
+			throw;
 		}
-
-		address = wallet.createAddress_WG(secretKey, reset);
-		
-	} catch (std::system_error& x) {
+		address = created;
+	} catch (const std::system_error& x) {
 		logger(Logging::WARNING) << "Error while creating address: " << x.what();
 		return x.code();
+	} catch (const std::exception& x) {
+		logger(Logging::WARNING) << "Error while creating address: " << x.what();
+		return make_error_code(CryptoNote::error::INTERNAL_WALLET_ERROR);
 	}
 
 	logger(Logging::DEBUGGING) << "Created address " << address;
-
 	return std::error_code();
+}
+//----------------------------------------------------------------------------------------------------------------------
+std::error_code WalletService::createAddress(const std::string& spendSecretKeyText, bool reset, std::string& address) {
+	Crypto::SecretKey secretKey;
+	if (!Common::podFromHex(spendSecretKeyText, secretKey)) {
+		logger(Logging::WARNING) << "Wrong format of a secret spend key";
+		return make_error_code(CryptoNote::error::WalletServiceErrorCode::WRONG_KEY_FORMAT);
+	}
+	return createAndSave([&] { return wallet.createAddress_WG(secretKey, reset); }, address);
 }
 //----------------------------------------------------------------------------------------------------------------------
 std::error_code WalletService::createAddress(std::string& address) {
-	try {
-		System::EventLock lk(readyEvent);
-
-		logger(Logging::DEBUGGING) << "Creating address";
-//zz
-		saveWallet();
-//zz
-		address = wallet.createAddress_WG();
-		
-	} catch (std::system_error& x) {
-		logger(Logging::WARNING) << "Error while creating address: " << x.what();
-		return x.code();
-	}
-
-	logger(Logging::DEBUGGING) << "Created address " << address;
-
-	return std::error_code();
+	return createAndSave([&] { return wallet.createAddress_WG(); }, address);
 }
 //----------------------------------------------------------------------------------------------------------------------
 std::error_code WalletService::createTrackingAddress(const std::string& spendPublicKeyText, std::string& address) {
-	try {
-		System::EventLock lk(readyEvent);
-
-		logger(Logging::DEBUGGING) << "Creating tracking address";
-
-		Crypto::PublicKey publicKey;
-		
-		if (!Common::podFromHex(spendPublicKeyText, publicKey)) {
-			logger(Logging::WARNING) << "Wrong key format: " << spendPublicKeyText;
-			return make_error_code(CryptoNote::error::WalletServiceErrorCode::WRONG_KEY_FORMAT);
-		}
-
-		address = wallet.createAddress_WG(publicKey);
-	} catch (std::system_error& x) {
-		logger(Logging::WARNING) << "Error while creating tracking address: " << x.what();
-		return x.code();
+	Crypto::PublicKey publicKey;
+	if (!Common::podFromHex(spendPublicKeyText, publicKey)) {
+		logger(Logging::WARNING) << "Wrong key format: " << spendPublicKeyText;
+		return make_error_code(CryptoNote::error::WalletServiceErrorCode::WRONG_KEY_FORMAT);
 	}
-
-	logger(Logging::DEBUGGING) << "Created address " << address;
-	
-	return std::error_code();
+	return createAndSave([&] { return wallet.createAddress_WG(publicKey); }, address);
 }
 //----------------------------------------------------------------------------------------------------------------------
 std::error_code WalletService::deleteAddress(const std::string& address) {
@@ -774,7 +756,7 @@ std::error_code WalletService::getTransactions(const std::vector<std::string>& a
 	
     for (TransactionsInBlockRpcInfo& b : txs){
         for (TransactionRpcInfo& t : b.transactions){
-            t.confirmations = wallet.getBlockCount() - t.blockIndex;
+            t.confirmations = confirmationsOf(t.blockIndex);
         }
     }
     transactions = txs;
@@ -809,7 +791,7 @@ std::error_code WalletService::getTransactions(const std::vector<std::string>& a
 	
     for (TransactionsInBlockRpcInfo& b : txs){
         for (TransactionRpcInfo& t : b.transactions){
-            t.confirmations = wallet.getBlockCount() - t.blockIndex;
+            t.confirmations = confirmationsOf(t.blockIndex);
         }
     }
     transactions = txs;
@@ -840,7 +822,7 @@ std::error_code WalletService::getTransaction(const std::string& transactionHash
 //$$
 //	transaction = convertTransactionWithTransfersToTransactionRpcInfo(transactionWithTransfers);
     TransactionRpcInfo tempTrans = convertTransactionWithTransfersToTransactionRpcInfo(transactionWithTransfers);
-    tempTrans.confirmations = wallet.getBlockCount() - transactionWithTransfers.transaction.blockHeight;
+    tempTrans.confirmations = confirmationsOf(transactionWithTransfers.transaction.blockHeight);
     transaction = tempTrans;
 //$$
 
@@ -909,9 +891,12 @@ std::error_code WalletService::sendTransaction(const SendTransaction::Request& r
 
     size_t transactionId = wallet.transfer(sendParams);
     transactionHash = Common::podToHex(wallet.getTransaction(transactionId).hash);
-//$$$$
-	saveWallet();
-//$$$$
+    try {
+      saveWallet();
+    } catch (const std::exception& x) {
+      // The payment is on its way. If it is called a failure, it will be made once more.
+      logger(Logging::ERROR) << "Transaction " << transactionHash << " has been sent, but the wallet could not be saved: " << x.what();
+    }
     logger(Logging::DEBUGGING) << "Transaction " << transactionHash << " has been sent";
   } catch (std::system_error& x) {
     logger(Logging::WARNING) << "Error while sending transaction: " << x.what();
@@ -1128,6 +1113,12 @@ void WalletService::reset() {
 }
 //----------------------------------------------------------------------------------------------------------------------
 void WalletService::replaceWithNewWallet(const Crypto::SecretKey& viewSecretKey) {
+  // The first new address will be written over the file, and the keys in it may be the only ones
+  saveWallet();
+  const std::string oldFile = config.walletFile + ".before-reset-" + std::to_string(time(nullptr));
+  std::filesystem::copy_file(config.walletFile, oldFile);
+  logger(Logging::INFO) << "The old container is kept as " << oldFile;
+
   wallet.stop();
   wallet.shutdown();
   inited = false;
@@ -1137,6 +1128,7 @@ void WalletService::replaceWithNewWallet(const Crypto::SecretKey& viewSecretKey)
 
   wallet.start();
   wallet.initializeWithViewKey(viewSecretKey, config.walletPassword);
+  refreshContext.spawn([this] { refresh(); });
   inited = true;
 }
 //----------------------------------------------------------------------------------------------------------------------

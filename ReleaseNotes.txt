@@ -12,10 +12,15 @@ Fluorine version:
   - daemon: nodes with home addresses find each other;
   - daemon: limits on everything a stranger may send, bans for those who break the rules;
   - daemon: RPC with a name and a password, pages of foreign sites are refused;
+  - daemon and wallets: signatures are checked 1.6 times faster, a wallet is restored twice as fast;
   - daemon: checkpoints up to block 14 350 000;
   - wallets: half a megabyte instead of 460;
   - wallets and miner: --daemon-address user:password@host:port;
   - payment service: listens on 127.0.0.1 unless told otherwise;
+  - IMPORTANT, payment service: a payment without a block has 0 confirmations, it used to have millions;
+  - IMPORTANT, payment service: a new address is written to the disk before it is told, a crash used to lose its key;
+  - payment service: a payment that has been sent is not called a failure if the wallet could not be saved;
+  - payment service: reset with a new key keeps the old container in a file nearby;
   - many crashes fixed;
 
 Oxygen version:

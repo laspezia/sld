@@ -14,6 +14,7 @@
 #include "Logging/LoggerRef.h"
 
 #include <fstream>
+#include <functional>
 #include <memory>
 
 namespace PaymentService {
@@ -70,6 +71,9 @@ private:
 
   void loadWallet();
   void loadTransactionIdIndex();
+
+  std::error_code createAndSave(const std::function<std::string()>& create, std::string& address);
+  uint32_t confirmationsOf(uint32_t blockIndex) const;
 
   void replaceWithNewWallet(const Crypto::SecretKey& viewSecretKey);
 

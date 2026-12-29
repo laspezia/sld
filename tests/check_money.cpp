@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "InProcessNode/InProcessNode.h"
+#include "PaymentGate/WalletService.h"
 #include "System/Dispatcher.h"
 #include "System/Timer.h"
 #include "Wallet/WalletGreen.h"
@@ -382,6 +383,91 @@ TEST("a wallet with many addresses keeps them apart and is read back") {
     wallet.shutdown();
   }
   proxy.shutdown();
+}
+
+TEST("the service writes a new address to the disk before it tells it, and keeps the old container") {
+  Node node("service");
+  Ready ready(node);
+  InProcessNode proxy(*node.node, ready);
+  std::promise<std::error_code> started;
+  proxy.init([&](std::error_code result) { started.set_value(result); });
+  require(!started.get_future().get(), "the node answers wallets");
+
+  System::Dispatcher dispatcher;
+  const std::filesystem::path folder = std::filesystem::temp_directory_path() / "soldo-check-service";
+  std::filesystem::remove_all(folder);
+  std::filesystem::create_directories(folder);
+  const PaymentService::WalletConfiguration configuration{(folder / "container").string(), "secret"};
+  const auto addressesIn = [&](const std::filesystem::path& path) {
+    WalletGreen copy(dispatcher, node.currency, proxy);
+    std::ifstream file(path, std::ios::binary);
+    copy.load(file, "secret");
+    std::vector<std::string> result;
+    for (size_t i = 0; i < copy.getAddressCount(); ++i) {
+      result.push_back(copy.getAddress(i));
+    }
+    copy.shutdown();
+    return result;
+  };
+
+  PaymentService::generateNewWallet(node.currency, configuration, check::log(), dispatcher);
+  WalletGreen wallet(dispatcher, node.currency, proxy);
+  PaymentService::WalletService service(node.currency, dispatcher, proxy, wallet, configuration, check::log());
+  service.init();
+  std::vector<std::string> addresses(1);
+  CHECK(!service.getAddresses(addresses) && addresses.size() == 1);
+  std::string address;
+  CHECK(!service.createAddress(address));
+  addresses.push_back(address);
+  const KeyPair imported = generateKeyPair();
+  CHECK(!service.createAddress(Common::podToHex(imported.secretKey), false, address));
+  addresses.push_back(address);
+  CHECK(addressesIn(configuration.walletFile) == addresses);
+  CHECK(service.createAddress("not a key", false, address) && service.createAddress(Common::podToHex(imported.secretKey), false, address));
+  CHECK(addressesIn(configuration.walletFile) == addresses);
+
+  // Another container in the place of this one: nothing is lost, and the service sees its payments
+  const AccountKeys owner = newAccount();
+  CHECK(!service.replaceWithNewWallet(Common::podToHex(owner.viewSecretKey)));
+  CHECK(!service.createAddress(Common::podToHex(owner.spendSecretKey), true, address));
+  CHECK(address == node.currency.accountAddressAsString(owner.address));
+  CHECK(addressesIn(configuration.walletFile) == std::vector<std::string>{address});
+  size_t kept = 0;
+  for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+    if (entry.path().filename().string().find("before-reset") != std::string::npos) {
+      ++kept;
+      CHECK(addressesIn(entry.path()) == addresses);
+    }
+  }
+  CHECK(kept == 1);
+
+  // A payment has no confirmations until it is in a block
+  const AccountKeys customer = newAccount();
+  const std::vector<Coin> coins = enrich(node, customer);
+  const Transaction payment = pay(customer, coins[0], owner.address, node.currency.minimumFee());
+  CHECK(node.send(payment).m_added_to_pool);
+  const auto confirmations = [&]() -> int64_t {
+    System::Timer(dispatcher).sleep(20ms);
+    PaymentService::TransactionRpcInfo info;
+    return service.getTransaction(Common::podToHex(getObjectHash(payment)), info) ? -1 : info.confirmations;
+  };
+  CHECK(wait([&] { return confirmations() == 0; }));
+  node.mine(customer.address);
+  CHECK(wait([&] { return confirmations() == 1; }));
+  node.mine(customer.address, UNLOCK);
+  CHECK(wait([&] { return confirmations() == UNLOCK + 1; }));
+
+  // The payment has gone out, so it is no failure if the file cannot be written
+  std::filesystem::remove_all(folder);
+  PaymentService::SendTransaction::Request request;
+  request.sourceAddresses = {address};
+  request.changeAddress = address;
+  request.transfers = {{node.currency.accountAddressAsString(customer.address), coins[0].amount / 2}};
+  request.anonymity = 0;
+  request.fee = 10000000;
+  std::string hash;
+  CHECK(!service.sendTransaction(request, hash));
+  CHECK(node.pool() == 1 && hash.size() == 64);
 }
 
 int main() { return check::run(); }
