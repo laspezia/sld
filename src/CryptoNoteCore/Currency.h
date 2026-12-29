@@ -226,8 +226,6 @@ public:
     return m_currency;
   }
 
-  Transaction generateGenesisTransaction();
-	Transaction generateGenesisTxNew();
 
 
 

@@ -45,6 +45,7 @@ target_link_libraries(Rpc PUBLIC P2P Http CryptoNoteCore)
 target_link_libraries(BlockchainExplorer PUBLIC CryptoNoteCore)
 
 soldo_program(Daemon Daemon sldd CryptoNoteCore P2P Rpc)
+soldo_program(Genesis Genesis sldg CryptoNoteCore)
 
 if(SOLDO_WALLETS)
   soldo_library(Transfers Transfers)

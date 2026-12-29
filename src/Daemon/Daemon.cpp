@@ -26,7 +26,6 @@
 #include "Rpc/RpcServer.h"
 #include "Rpc/RpcServerConfig.h"
 
-#include "Logging/ConsoleLogger.h"
 #include <Logging/LoggerManager.h>
 
 #include "zrainbow.h"
@@ -52,36 +51,12 @@ namespace
   const command_line::arg_descriptor<std::string> arg_log_file    = {"log-file", "", ""};
   const command_line::arg_descriptor<int>         arg_log_level   = {"log-level", "", 2}; // info level
   const command_line::arg_descriptor<bool>        arg_console     = {"no-console", "Disable daemon console commands"};
-  const command_line::arg_descriptor<bool>        arg_print_genesis_tx = { "print-genesis-tx", "Prints genesis' block tx hex to insert it to config and exits" };
   const command_line::arg_descriptor<bool>        arg_testnet_on  = {"testnet", "Used to deploy test nets. Checkpoints and hardcoded seeds are ignored, "
     "network id is changed. Use it with --data-dir flag. The wallet must be launched with --testnet flag.", false};
 }
 //----------------------------------------------------------------------------------------------------------------------
 bool command_line_preprocessor(const Common::ProgramOptions::variables_map& vm, LoggerRef& logger);
 
-void print_genesis_tx_hex() {
-	Logging::ConsoleLogger logger;
-	
-//z
-#ifdef PASSATELLI
-	CryptoNote::Transaction tx = CryptoNote::CurrencyBuilder(logger).generateGenesisTxNew();
-	CryptoNote::BinaryArray txb = CryptoNote::toBinaryArray(tx);
-
-	std::string tx_hex = Common::toHex(txb);
-	std::cout << "Insert this line into your coin configuration file as is: " << std::endl;
-	std::cout << "const char GENESIS_COINBASE_TX_HEX[] = \"" << tx_hex << "\";" << std::endl;
-#else
-	CryptoNote::Transaction tx = CryptoNote::CurrencyBuilder(logger).generateGenesisTransaction();
-	CryptoNote::BinaryArray txb = CryptoNote::toBinaryArray(tx);
-
-	std::string tx_hex = Common::toHex(txb);
-	std::cout << "Insert this line into your coin configuration file as is: " << std::endl;
-	std::cout << "const char GENESIS_COINBASE_TX_HEX[] = \"" << tx_hex << "\";" << std::endl;
-#endif	
-//z
-
-	return;
-}
 //----------------------------------------------------------------------------------------------------------------------
 JsonValue buildLoggerConfiguration(Level level, const std::string& logfile) {
   JsonValue loggerConfiguration(JsonValue::OBJECT);
@@ -193,7 +168,6 @@ int main(int argc, char* argv[])
     command_line::add_arg(desc_cmd_sett, arg_log_level);
     command_line::add_arg(desc_cmd_sett, arg_console);
     command_line::add_arg(desc_cmd_sett, arg_testnet_on);
-    command_line::add_arg(desc_cmd_sett, arg_print_genesis_tx);
 
     RpcServerConfig::initOptions(desc_cmd_sett);
     CoreConfig::initOptions(desc_cmd_sett);
@@ -215,11 +189,6 @@ int main(int argc, char* argv[])
         std::cout << CryptoNote::CRYPTONOTE_NAME << " " << PROJECT_VERSION_LONG << ENDL << ENDL;
         std::cout << desc_options << std::endl;
         	
-        return false;
-      }
-
-      if (command_line::get_arg(vm, arg_print_genesis_tx)) {
-        print_genesis_tx_hex();
         return false;
       }
 
@@ -280,7 +249,7 @@ int main(int argc, char* argv[])
     try {
       currencyBuilder.currency();
     } catch (std::exception&) {
-      std::cout << "GENESIS_COINBASE_TX_HEX constant has an incorrect value. Please launch: " << CryptoNote::CRYPTONOTE_TICKER << "d --" << arg_print_genesis_tx.name;
+      std::cout << "GENESIS_COINBASE_TX_HEX in CryptoNoteConfig.h is wrong. The program " << CryptoNote::CRYPTONOTE_TICKER << "g makes a new one." << std::endl;
       return 1;
     }
 

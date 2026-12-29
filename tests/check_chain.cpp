@@ -7,11 +7,14 @@
 #include <fstream>
 #include <memory>
 
+#include "Common/StringTools.h"
 #include "CryptoNoteCore/Core.h"
 #include "CryptoNoteCore/CoreConfig.h"
 #include "CryptoNoteCore/CryptoNoteTools.h"
 #include "CryptoNoteCore/MinerConfig.h"
 #include "CryptoNoteCore/VerificationContext.h"
+#include "CryptoNoteCore/CryptoNoteFormatUtils.h"
+#include "Genesis/GenesisTransaction.h"
 #include "CryptoNoteProtocol/CryptoNoteProtocolDefinitions.h"
 
 using namespace CryptoNote;
@@ -202,6 +205,28 @@ TEST("a refused block does not leave its transactions in the pool") {
   result = {};
   n.node->handleBlockWithTransactions(entry(good, {tx}), result, false);
   CHECK(result.m_already_exists && n.node->get_pool_transactions_count() == 0);
+}
+
+TEST("the program for the first block makes the same as the real one, and a premine reaches its owner") {
+  BinaryArray bytes;
+  Transaction real;
+  CHECK(Common::fromHex(std::string(GENESIS_COINBASE_TX_HEX), bytes) && fromBinaryArray(real, bytes));
+  const Transaction empty = makeGenesisTransaction(std::nullopt);
+  BinaryArray made = toBinaryArray(empty);
+  CHECK(made.size() == bytes.size() && toBinaryArray(empty) != toBinaryArray(makeGenesisTransaction(std::nullopt)));
+  // Only the key at the end is new every time
+  CHECK(std::equal(bytes.begin(), bytes.end() - sizeof(Crypto::PublicKey), made.begin()));
+
+  AccountKeys owner;
+  const KeyPair spend = generateKeyPair();
+  const KeyPair view = generateKeyPair();
+  owner.address = {spend.publicKey, view.publicKey};
+  owner.spendSecretKey = spend.secretKey;
+  owner.viewSecretKey = view.secretKey;
+  const Transaction rich = makeGenesisTransaction(Premine{owner.address, 5000000000000});
+  std::vector<size_t> outputs;
+  uint64_t money = 0;
+  CHECK(lookup_acc_outs(owner, rich, getTransactionPublicKeyFromExtra(rich.extra), outputs, money) && money == 5000000000000 && outputs.size() == 1);
 }
 
 int main() {
