@@ -10,6 +10,7 @@
 
 #include "ITransaction.h"
 #include "ITransfersContainer.h"
+#include "Transfers/BlockHistory.h"
 #include "IStreamSerializable.h"
 
 namespace CryptoNote {
@@ -76,7 +77,7 @@ public:
   virtual void getSubscriptions(std::vector<AccountPublicAddress>& subscriptions) = 0;
   // returns nullptr if address is not found
   virtual ITransfersSubscription* getSubscription(const AccountPublicAddress& acc) = 0;
-  virtual std::vector<Crypto::Hash> getViewKeyKnownBlocks(const Crypto::PublicKey& publicViewKey) = 0;
+  virtual BlockHistory getViewKeyKnownBlocks(const Crypto::PublicKey& publicViewKey) = 0;
 };
 
 }

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "BlockHistory.h"
 #include "CommonTypes.h"
 #include "IStreamSerializable.h"
 #include "Serialization/ISerializer.h"
@@ -25,8 +26,7 @@ public:
 
   typedef std::vector<Crypto::Hash> ShortHistory;
 
-  explicit SynchronizationState(const Crypto::Hash& genesisBlockHash) {
-    m_blockchain.push_back(genesisBlockHash);
+  explicit SynchronizationState(const Crypto::Hash& genesisBlockHash) : m_blockchain(genesisBlockHash) {
   }
 
   ShortHistory getShortHistory(uint32_t localHeight) const;
@@ -35,7 +35,7 @@ public:
   void detach(uint32_t height);
   void addBlocks(const Crypto::Hash* blockHashes, uint32_t height, uint32_t count);
   uint32_t getHeight() const;
-  const std::vector<Crypto::Hash>& getKnownBlockHashes() const;
+  const BlockHistory& getKnownBlocks() const { return m_blockchain; }
 
   // IStreamSerializable
   virtual void save(std::ostream& os) override;
@@ -46,7 +46,7 @@ public:
 
 private:
 
-  std::vector<Crypto::Hash> m_blockchain;
+  BlockHistory m_blockchain;
 };
 
 }

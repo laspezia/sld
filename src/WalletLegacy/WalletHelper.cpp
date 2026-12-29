@@ -120,14 +120,19 @@ void WalletHelper::storeWallet_7111WL(CryptoNote::IWalletLegacy& wallet, const s
 	//std::error_code saveError = walletSaveWrapper_711WL(wallet, file, true, true);
 	std::error_code saveError = walletSaveWrapper_711WL(wallet, file, true, save_cache);
   
-	if (saveError) {
-		file.close();
-		boost::filesystem::remove(walletFilename);
-		boost::filesystem::rename(tempFile, walletFilename);
-		throw std::system_error(saveError);
+	// A full disk shows up only here, and the previous file is about to be deleted.
+	file.close();
+	if (!saveError && !file) {
+		saveError = std::make_error_code(std::io_errc::stream);
 	}
 
-	file.close();
+	if (saveError) {
+		boost::filesystem::remove(walletFilename);
+		if (boost::filesystem::exists(tempFile)) {
+			boost::filesystem::rename(tempFile, walletFilename);
+		}
+		throw std::system_error(saveError);
+	}
 
 	boost::system::error_code ignore;
 	boost::filesystem::remove(tempFile, ignore);

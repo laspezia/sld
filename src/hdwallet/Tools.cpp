@@ -46,6 +46,17 @@ bool saveWallet(std::shared_ptr<WalletInfo> &walletInfo)
 
     tempFile.close();
 
+    /* A full disk shows up only here, and the previous file is about to be replaced */
+    if (!tempFile)
+    {
+        std::remove(tempFilePath.c_str());
+
+        std::cout << WarningMsg("Failed to save wallet! The disk may be full.")
+                  << std::endl;
+
+        return false;
+    }
+
     Tools::replace_file(tempFilePath, walletInfo->walletFileName);
 
     return true;

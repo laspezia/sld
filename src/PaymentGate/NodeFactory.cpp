@@ -70,6 +70,12 @@ public:
   virtual void getMultisignatureOutputByGlobalIndex(uint64_t amount, uint32_t gindex, CryptoNote::MultisignatureOutput& out,
     const Callback& callback) override { }
 
+  virtual void getBlockHashes(const std::vector<uint32_t>& blockHeights, std::vector<Crypto::Hash>& blockHashes,
+    const Callback& callback) override { callback(std::make_error_code(std::errc::operation_not_supported)); }
+
+  virtual void getBlockHeight(const Crypto::Hash& blockHash, std::optional<uint32_t>& blockHeight,
+    const Callback& callback) override { callback(std::make_error_code(std::errc::operation_not_supported)); }
+
   virtual void isSynchronized(bool& syncStatus, const Callback& callback) override { }
 
 };

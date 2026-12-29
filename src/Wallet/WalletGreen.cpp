@@ -7,6 +7,7 @@
 #include <ctime>
 #include <cassert>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <set>
 #include <tuple>
@@ -321,7 +322,7 @@ void WalletGreen::initWithKeys(const Crypto::PublicKey& viewPublicKey, const Cry
   m_password = password;
 
   assert(m_blockchain.empty());
-  m_blockchain.push_back(m_currency.genesisBlockHash());
+  m_blockchain = BlockHistory(m_currency.genesisBlockHash());
 
   m_blockchainSynchronizer.addObserver(this);
 
@@ -394,7 +395,7 @@ void WalletGreen::load(std::istream& source, const std::string& password) {
 
     startBlockchainSynchronizer();
   } else {
-    m_blockchain.push_back(m_currency.genesisBlockHash());
+    m_blockchain = BlockHistory(m_currency.genesisBlockHash());
   }
 
   m_state = WalletState::INITIALIZED;
@@ -622,7 +623,7 @@ void WalletGreen::deleteAddress(const std::string& address) {
     startBlockchainSynchronizer();
   } else {
     m_blockchain.clear();
-    m_blockchain.push_back(m_currency.genesisBlockHash());
+    m_blockchain = BlockHistory(m_currency.genesisBlockHash());
   }
 
   for (auto transactionId: updatedTransactions) {
@@ -1597,16 +1598,26 @@ std::vector<TransactionsInBlockInfo> WalletGreen::getTransactions(const Crypto::
   throwIfNotInitialized();
   throwIfStopped();
 
-  auto& hashIndex = m_blockchain.get<BlockHashIndex>();
-  auto it = hashIndex.find(blockHash);
-  if (it == hashIndex.end()) {
-    return std::vector<TransactionsInBlockInfo>();
+  std::optional<uint32_t> blockIndex = m_blockchain.heightOf(blockHash);
+  if (!blockIndex) {
+    // An old block: only the node remembers its hash.
+    std::error_code error;
+    System::Event finished(m_dispatcher);
+    m_node.getBlockHeight(blockHash, blockIndex, [&, this](std::error_code ec) {
+      error = ec;
+      m_dispatcher.remoteSpawn(std::bind(asyncRequestCompletion, std::ref(finished)));
+    });
+    finished.wait();
+
+    if (error) {
+      throw std::system_error(error);
+    }
+    if (!blockIndex) {
+      return std::vector<TransactionsInBlockInfo>();
+    }
   }
 
-  auto heightIt = m_blockchain.project<BlockHeightIndex>(it);
-
-  uint32_t blockIndex = static_cast<uint32_t>(std::distance(m_blockchain.get<BlockHeightIndex>().begin(), heightIt));
-  return getTransactionsInBlocks(blockIndex, count);
+  return getTransactionsInBlocks(*blockIndex, count);
 }
 
 std::vector<TransactionsInBlockInfo> WalletGreen::getTransactions(uint32_t blockIndex, size_t count) const {
@@ -1620,22 +1631,56 @@ std::vector<Crypto::Hash> WalletGreen::getBlockHashes(uint32_t blockIndex, size_
   throwIfNotInitialized();
   throwIfStopped();
 
-  auto& index = m_blockchain.get<BlockHeightIndex>();
-
-  if (blockIndex >= index.size()) {
+  if (blockIndex >= m_blockchain.size()) {
     return std::vector<Crypto::Hash>();
   }
 
-  auto start = std::next(index.begin(), blockIndex);
-  auto end = std::next(index.begin(), std::min(index.size(), blockIndex + count));
-  return std::vector<Crypto::Hash>(start, end);
+  return collectBlockHashes(blockIndex, static_cast<uint32_t>(std::min<size_t>(count, m_blockchain.size() - blockIndex)));
+}
+
+// The hashes that are not kept come from the node.
+std::vector<Crypto::Hash> WalletGreen::collectBlockHashes(uint32_t blockIndex, uint32_t count) const {
+  const uint32_t MAX_REQUESTED = 10000;
+
+  std::vector<Crypto::Hash> hashes(count);
+  std::vector<uint32_t> missing;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (const Crypto::Hash* hash = m_blockchain.find(blockIndex + i)) {
+      hashes[i] = *hash;
+    } else {
+      missing.push_back(blockIndex + i);
+      if (missing.size() > MAX_REQUESTED) {
+        throw std::system_error(make_error_code(error::WRONG_PARAMETERS), "too many old blocks in one request");
+      }
+    }
+  }
+
+  if (!missing.empty()) {
+    std::vector<Crypto::Hash> received;
+    std::error_code error;
+    System::Event finished(m_dispatcher);
+    m_node.getBlockHashes(missing, received, [&, this](std::error_code ec) {
+      error = ec;
+      m_dispatcher.remoteSpawn(std::bind(asyncRequestCompletion, std::ref(finished)));
+    });
+    finished.wait();
+
+    if (error) {
+      throw std::system_error(error);
+    }
+    for (size_t i = 0; i < missing.size(); ++i) {
+      hashes[missing[i] - blockIndex] = received[i];
+    }
+  }
+
+  return hashes;
 }
 
 uint32_t WalletGreen::getBlockCount() const {
   throwIfNotInitialized();
   throwIfStopped();
 
-  uint32_t blockCount = static_cast<uint32_t>(m_blockchain.size());
+  const uint32_t blockCount = m_blockchain.size();
   assert(blockCount != 0);
 
   return blockCount;
@@ -1755,7 +1800,7 @@ void WalletGreen::blocksAdded(const std::vector<Crypto::Hash>& blockHashes) {
     return;
   }
 
-  m_blockchain.insert(m_blockchain.end(), blockHashes.begin(), blockHashes.end());
+  m_blockchain.append(blockHashes);
 }
 
 void WalletGreen::onBlockchainDetach(const Crypto::PublicKey& viewPublicKey, uint32_t blockIndex) {
@@ -1769,8 +1814,7 @@ void WalletGreen::blocksRollback(uint32_t blockIndex) {
     return;
   }
 
-  auto& blockHeightIndex = m_blockchain.get<BlockHeightIndex>();
-  blockHeightIndex.erase(std::next(blockHeightIndex.begin(), blockIndex), blockHeightIndex.end());
+  m_blockchain.truncate(blockIndex);
 }
 
 void WalletGreen::onTransactionDeleteBegin(const Crypto::PublicKey& viewPublicKey, Crypto::Hash transactionHash) {
@@ -2322,11 +2366,12 @@ std::vector<TransactionsInBlockInfo> WalletGreen::getTransactionsInBlocks(uint32
   }
 
   auto& blockHeightIndex = m_transactions.get<BlockHeightIndex>();
-  uint32_t stopIndex = static_cast<uint32_t>(std::min(m_blockchain.size(), blockIndex + count));
+  const uint32_t stopIndex = blockIndex + static_cast<uint32_t>(std::min<size_t>(count, m_blockchain.size() - blockIndex));
+  const std::vector<Crypto::Hash> blockHashes = collectBlockHashes(blockIndex, stopIndex - blockIndex);
 
   for (uint32_t height = blockIndex; height < stopIndex; ++height) {
     TransactionsInBlockInfo info;
-    info.blockHash = m_blockchain[height];
+    info.blockHash = blockHashes[height - blockIndex];
 
     auto lowerBound = blockHeightIndex.lower_bound(height);
     auto upperBound = blockHeightIndex.upper_bound(height);
@@ -2347,11 +2392,6 @@ std::vector<TransactionsInBlockInfo> WalletGreen::getTransactionsInBlocks(uint32
   }
 
   return result;
-}
-
-Crypto::Hash WalletGreen::getBlockHashByIndex(uint32_t blockIndex) const {
-  assert(blockIndex < m_blockchain.size());
-  return m_blockchain.get<BlockHeightIndex>()[blockIndex];
 }
 
 std::vector<WalletTransfer> WalletGreen::getTransactionTransfers(const WalletTransaction& transaction) const {
@@ -2394,8 +2434,7 @@ void WalletGreen::filterOutTransactions(WalletTransactions& transactions, Wallet
 }
 
 void WalletGreen::getViewKeyKnownBlocks(const Crypto::PublicKey& viewPublicKey) {
-  std::vector<Crypto::Hash> blockchain = m_synchronizer.getViewKeyKnownBlocks(m_viewPublicKey);
-  m_blockchain.insert(m_blockchain.end(), blockchain.begin(), blockchain.end());
+  m_blockchain = m_synchronizer.getViewKeyKnownBlocks(m_viewPublicKey);
 }
 
 ///pre: changeDestinationAddress belongs to current container

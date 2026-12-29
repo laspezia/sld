@@ -567,6 +567,47 @@ void InProcessNode::getOutByMSigGIndexAsync(uint64_t amount, uint32_t gindex, Mu
   callback(ec);
 }
 
+void InProcessNode::getBlockHashes(const std::vector<uint32_t>& blockHeights, std::vector<Crypto::Hash>& blockHashes, const Callback& callback) {
+  std::unique_lock<std::mutex> lock(mutex);
+  if (state != INITIALIZED) {
+    lock.unlock();
+    callback(make_error_code(CryptoNote::error::NOT_INITIALIZED));
+    return;
+  }
+
+  boost::asio::post(ioService, [this, blockHeights, &blockHashes, callback] {
+    callback(core.executeLocked([&]() -> std::error_code {
+      std::vector<Crypto::Hash> result;
+      result.reserve(blockHeights.size());
+      for (const uint32_t height : blockHeights) {
+        if (height >= core.get_current_blockchain_height()) {
+          return make_error_code(CryptoNote::error::REQUEST_ERROR);
+        }
+        result.push_back(core.getBlockIdByHeight(height));
+      }
+      blockHashes = std::move(result);
+      return std::error_code();
+    }));
+  });
+}
+
+void InProcessNode::getBlockHeight(const Crypto::Hash& blockHash, std::optional<uint32_t>& blockHeight, const Callback& callback) {
+  std::unique_lock<std::mutex> lock(mutex);
+  if (state != INITIALIZED) {
+    lock.unlock();
+    callback(make_error_code(CryptoNote::error::NOT_INITIALIZED));
+    return;
+  }
+
+  boost::asio::post(ioService, [this, blockHash, &blockHeight, callback] {
+    callback(core.executeLocked([&]() -> std::error_code {
+      uint32_t height = 0;
+      blockHeight = core.getBlockHeight(blockHash, height) ? std::optional<uint32_t>(height) : std::nullopt;
+      return std::error_code();
+    }));
+  });
+}
+
 void InProcessNode::getBlocks(const std::vector<uint32_t>& blockHeights, std::vector<std::vector<BlockDetails>>& blocks, const Callback& callback) {
   std::unique_lock<std::mutex> lock(mutex);
   if (state != INITIALIZED) {

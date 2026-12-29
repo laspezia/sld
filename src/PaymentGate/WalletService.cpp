@@ -380,6 +380,11 @@ void secureSaveWallet(CryptoNote::IWallet& wallet, const std::string& path, bool
     throw;
   }
   tempFile.close();
+  // A full disk shows up only here, and the previous file is about to be replaced.
+  if (!tempFile) {
+    deleteFile(tempFilePath);
+    throw std::runtime_error("The wallet could not be written to the disk");
+  }
 
   replaceWalletFiles(path, tempFilePath);
 }

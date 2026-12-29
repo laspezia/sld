@@ -65,7 +65,7 @@ IStreamSerializable* BlockchainSynchronizer::getConsumerState(IBlockchainConsume
   return getConsumerSynchronizationState(consumer);
 }
 
-std::vector<Crypto::Hash> BlockchainSynchronizer::getConsumerKnownBlocks(IBlockchainConsumer& consumer) const {
+BlockHistory BlockchainSynchronizer::getConsumerKnownBlocks(IBlockchainConsumer& consumer) const {
   std::unique_lock<std::mutex> lk(m_consumersMutex);
 
   auto state = getConsumerSynchronizationState(&consumer);
@@ -73,7 +73,7 @@ std::vector<Crypto::Hash> BlockchainSynchronizer::getConsumerKnownBlocks(IBlockc
     throw std::invalid_argument("Consumer not found");
   }
 
-  return state->getKnownBlockHashes();
+  return state->getKnownBlocks();
 }
 
 std::future<std::error_code> BlockchainSynchronizer::addUnconfirmedTransaction(const ITransactionReader& transaction) {

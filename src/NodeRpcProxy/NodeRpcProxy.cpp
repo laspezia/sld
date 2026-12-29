@@ -462,6 +462,65 @@ void NodeRpcProxy::isSynchronized(bool& syncStatus, const Callback& callback) {
   callback(std::error_code());
 }
 
+void NodeRpcProxy::getBlockHashes(const std::vector<uint32_t>& blockHeights, std::vector<Crypto::Hash>& blockHashes, const Callback& callback) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  if (m_state != STATE_INITIALIZED) {
+    callback(make_error_code(error::NOT_INITIALIZED));
+    return;
+  }
+
+  scheduleRequest(std::bind(&NodeRpcProxy::doGetBlockHashes, this, blockHeights, std::ref(blockHashes)), callback);
+}
+
+void NodeRpcProxy::getBlockHeight(const Crypto::Hash& blockHash, std::optional<uint32_t>& blockHeight, const Callback& callback) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  if (m_state != STATE_INITIALIZED) {
+    callback(make_error_code(error::NOT_INITIALIZED));
+    return;
+  }
+
+  scheduleRequest(std::bind(&NodeRpcProxy::doGetBlockHeight, this, blockHash, std::ref(blockHeight)), callback);
+}
+
+std::error_code NodeRpcProxy::doGetBlockHashes(const std::vector<uint32_t>& blockHeights, std::vector<Crypto::Hash>& blockHashes) {
+  std::vector<Crypto::Hash> result;
+  result.reserve(blockHeights.size());
+  for (const uint32_t height : blockHeights) {
+    COMMAND_RPC_GET_BLOCK_HEADER_BY_HEIGHT::request req = AUTO_VAL_INIT(req);
+    COMMAND_RPC_GET_BLOCK_HEADER_BY_HEIGHT::response rsp = AUTO_VAL_INIT(rsp);
+    req.height = height;
+
+    const std::error_code ec = jsonRpcCommand("getblockheaderbyheight", req, rsp);
+    if (ec) {
+      return ec;
+    }
+    Crypto::Hash hash;
+    if (!parse_hash256(rsp.block_header.hash, hash)) {
+      return make_error_code(error::INTERNAL_NODE_ERROR);
+    }
+    result.push_back(hash);
+  }
+
+  blockHashes = std::move(result);
+  return std::error_code();
+}
+
+std::error_code NodeRpcProxy::doGetBlockHeight(const Crypto::Hash& blockHash, std::optional<uint32_t>& blockHeight) {
+  COMMAND_RPC_GET_BLOCK_HEADER_BY_HASH::request req = AUTO_VAL_INIT(req);
+  COMMAND_RPC_GET_BLOCK_HEADER_BY_HASH::response rsp = AUTO_VAL_INIT(rsp);
+  req.hash = Common::podToHex(blockHash);
+
+  blockHeight.reset();
+  const std::error_code ec = jsonRpcCommand("getblockheaderbyhash", req, rsp);
+  if (ec == make_error_code(error::INTERNAL_NODE_ERROR)) {
+    return std::error_code();  // the node has answered, but not with a block
+  }
+  if (!ec && !rsp.block_header.orphan_status) {
+    blockHeight = static_cast<uint32_t>(rsp.block_header.height);
+  }
+  return ec;
+}
+
 std::error_code NodeRpcProxy::doRelayTransaction(const CryptoNote::Transaction& transaction) {
   COMMAND_RPC_SEND_RAW_TX::request req;
   COMMAND_RPC_SEND_RAW_TX::response rsp;

@@ -58,7 +58,7 @@ public:
   virtual void addConsumer(IBlockchainConsumer* consumer) = 0;
   virtual bool removeConsumer(IBlockchainConsumer* consumer) = 0;
   virtual IStreamSerializable* getConsumerState(IBlockchainConsumer* consumer) const = 0;
-  virtual std::vector<Crypto::Hash> getConsumerKnownBlocks(IBlockchainConsumer& consumer) const = 0;
+  virtual BlockHistory getConsumerKnownBlocks(IBlockchainConsumer& consumer) const = 0;
 
   virtual std::future<std::error_code> addUnconfirmedTransaction(const ITransactionReader& transaction) = 0;
   virtual std::future<void> removeUnconfirmedTransaction(const Crypto::Hash& transactionHash) = 0;

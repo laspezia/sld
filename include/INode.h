@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <system_error>
+#include <optional>
 #include <vector>
 
 #include "crypto/crypto.h"
@@ -87,6 +88,9 @@ public:
   virtual void getTransactions(const std::vector<Crypto::Hash>& transactionHashes, std::vector<TransactionDetails>& transactions, const Callback& callback) = 0;
   virtual void getTransactionsByPaymentId(const Crypto::Hash& paymentId, std::vector<TransactionDetails>& transactions, const Callback& callback) = 0;
   virtual void getPoolTransactions(uint64_t timestampBegin, uint64_t timestampEnd, uint32_t transactionsNumberLimit, std::vector<TransactionDetails>& transactions, uint64_t& transactionsNumberWithinTimestamps, const Callback& callback) = 0;
+  // Blocks of the main chain: a wallet does not keep the hashes of the old ones. No height means an unknown block.
+  virtual void getBlockHashes(const std::vector<uint32_t>& blockHeights, std::vector<Crypto::Hash>& blockHashes, const Callback& callback) = 0;
+  virtual void getBlockHeight(const Crypto::Hash& blockHash, std::optional<uint32_t>& blockHeight, const Callback& callback) = 0;
   virtual void isSynchronized(bool& syncStatus, const Callback& callback) = 0;
 };
 

@@ -264,7 +264,7 @@ protected:
 
   TransfersRange getTransactionTransfersRange(size_t transactionIndex) const;
   std::vector<TransactionsInBlockInfo> getTransactionsInBlocks(uint32_t blockIndex, size_t count) const;
-  Crypto::Hash getBlockHashByIndex(uint32_t blockIndex) const;
+  std::vector<Crypto::Hash> collectBlockHashes(uint32_t blockIndex, uint32_t count) const;
 
   std::vector<WalletTransfer> getTransactionTransfers(const WalletTransaction& transaction) const;
   void filterOutTransactions(WalletTransactions& transactions, WalletTransfers& transfers, std::function<bool (const WalletTransaction&)>&& pred) const;
@@ -309,7 +309,7 @@ protected:
 //  uint64_t m_upperTransactionSizeLimit;
   uint32_t m_transactionSoftLockTime;
 
-  BlockHashesContainer m_blockchain;
+  BlockHistory m_blockchain;
 };
 // --------------------------------
 } //namespace CryptoNote
