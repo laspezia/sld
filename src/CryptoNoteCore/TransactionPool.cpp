@@ -358,8 +358,8 @@ bool tx_memory_pool::fill_block_template(Block& block, size_t medianSize, size_t
 
   auto& byProfit = m_transactions.get<ByProfit>();
   const auto tryAdd = [&](auto place, size_t limit) {
-    // A transaction with a time to live may expire before the block is found
-    if (m_ttlIndex.count(place->id) != 0 || totalSize + place->blobSize > limit) {
+    // A transaction with a time to live may expire before the block is found. One with a repeat in a ring comes here only from an old block
+    if (m_ttlIndex.count(place->id) != 0 || totalSize + place->blobSize > limit || hasDuplicateRingMembers(place->tx)) {
       return;
     }
     TransactionCheckInfo info(*place);

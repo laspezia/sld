@@ -33,7 +33,7 @@ namespace CryptoNote
 
 		const uint64_t COIN                                          = UINT64_C(100000000);// Number of smallest units in one coin of old, before the change of the scale. The sums of old below are counted in it
 		const uint64_t MINIMUM_FEE                                   = UINT64_C(1);// Transactions with less than this fee wouldn’t be accepted by daemons
-		const uint64_t DEFAULT_DUST_THRESHOLD                        = UINT64_C(1000000);//The amount bellow this value will be considered as dust: ZZP=1, SLD=2
+		const uint64_t DEFAULT_DUST_THRESHOLD                        = UINT64_C(10000);// 0.01 SLD: change smaller than that is no coin of its own, it goes to the miner
 
 		const uint64_t REAL_COINS_LIMITED_Z                          = UINT64_C(10000000);//Total amount of coins mineable with full reward
 		const uint64_t REAL_COINS_LOWSPEED_Z                         = UINT64_C(2500000);//Total amount of coins mineable with limited reward
@@ -84,14 +84,10 @@ namespace CryptoNote
 		const std::size_t   MEMPOOL_TX_BYTES_LIMIT                       = 64 * 1024 * 1024;
 		const std::size_t   MEMPOOL_TX_EXTRA_LIMIT                       = 16 * 1024;
 
-		// Exact miner reward and no repeated ring members. Other blocks were allowed before, so the height is set only
-		// after the whole chain has been checked and the nodes have been updated.
-		const uint32_t STRICT_RULES_HEIGHT                           = 0xFFFFFFFF;
-
 		// THE FORK. All of this changes at one block, the version of the blocks from it on is 5. Old nodes and miners stop there, so everybody
-		// has to be told in time. The height is preliminary: it must be settled before a build is given to anybody, or the nodes part.
-		// A test chain goes over by itself to try it.
-		const uint32_t FORK_HEIGHT                                   = 15000000;
+		// has to be told in time. It falls on the end of January 2027. Once a build has been given to anybody the height cannot be changed, or the
+		// nodes part. A test chain goes over by itself to try it.
+		const uint32_t FORK_HEIGHT                                   = 14500000;
 		const uint32_t FORK_HEIGHT_TESTNET                           = 100;
 
 		// 1. The proof of work is Argon2d. The more memory, the less a strong server gains by its many cores: on 4 MB they already wait for the
@@ -120,6 +116,9 @@ namespace CryptoNote
 		// 4. Before the fork a branch without one of our payments is refused even if there is more work behind it. That defends from taking a
 		// payment back, but the nodes that have seen the payment and those that have not stay on different chains for ever. From the fork on the
 		// branch with more work wins, as in other coins.
+
+		// 5. The miner takes exactly his due, not up to one more sum of the fees, and a ring does not name the same coin twice. The old blocks have
+		// never broken this, only nobody forbade it.
 
 		const uint64_t CRYPTONOTE_NUMBER_OF_PERIODS_TO_FORGET_TX_DELETED_FROM_POOL = 7;  // CRYPTONOTE_NUMBER_OF_PERIODS_TO_FORGET_TX_DELETED_FROM_POOL * CRYPTONOTE_MEMPOOL_TX_LIVETIME = time to forget tx
 

@@ -389,7 +389,7 @@ bool Currency::getBlockReward(size_t medianSize, size_t currentBlockSize, uint64
 }
 // --------------------------------///
 bool Currency::isMinerRewardValid(uint64_t minerReward, uint64_t reward, uint64_t fee, uint32_t height) const {
-  if (strictRulesAt(height)) {
+  if (forkedAt(height)) {
     return minerReward == reward;
   }
 

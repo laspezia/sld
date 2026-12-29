@@ -316,6 +316,40 @@ TEST("the fork brings its reward and its confirmations into the blocks") {
   CHECK(isRefused(late) && late.m_another_branch);
 }
 
+TEST("after the fork the miner takes exactly his due, and a ring names a coin once") {
+  Node node("strict", true, RICH_HEIGHT + 2);
+  const AccountKeys alice = newAccount();
+  const AccountKeys bob = newAccount();
+  const uint64_t fee = node.currency.minimumFee();
+  const std::vector<Coin> coins = enrich(node, alice);
+  const auto take = [&](const Transaction& tx, uint64_t taken) {
+    difficulty_type difficulty = 0;
+    Block block = node.next(alice.address, difficulty);
+    block.transactionHashes = {getObjectHash(tx)};
+    block.baseTransaction.outputs.back().amount += taken;
+    require(check::prove(block, difficulty), "the proof of work is found");
+    return node.take({Common::asString(toBinaryArray(block)), {Common::asString(toBinaryArray(tx))}});
+  };
+  const auto usual = [&](size_t number) { return pay(alice, coins[number], bob.address, fee); };
+  const auto twice = [&](size_t number) { return pay(alice, coins[number], bob.address, fee, {coins[number]}); };
+  CHECK(hasDuplicateRingMembers(twice(0)));
+
+  // Before it nobody minds
+  CHECK(take(usual(0), fee * 2).m_added_to_main_chain);
+  CHECK(take(twice(1), fee).m_added_to_main_chain);
+  // From the fork on
+  CHECK(node.height() == RICH_HEIGHT + 2);
+  CHECK(isRefused(take(usual(2), fee * 2)) && isRefused(take(usual(2), 0)));
+  CHECK(isRefused(take(twice(3), fee)));
+  CHECK(take(usual(2), fee).m_added_to_main_chain && take(usual(3), fee).m_added_to_main_chain);
+
+  // An old block with a repeat is taken off, its payment is in the pool. The miner does not put it into a new block
+  node.node->rollback(3);
+  CHECK(node.height() == RICH_HEIGHT + 1 && node.pool() == 3);
+  node.mine(alice.address, 2);
+  CHECK(node.height() == RICH_HEIGHT + 3 && node.pool() == 1);
+}
+
 TEST("the money is the same after a restart and for a node that starts from nothing") {
   const AccountKeys alice = newAccount();
   const AccountKeys bob = newAccount();

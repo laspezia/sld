@@ -15,8 +15,8 @@ namespace {
 
 Logging::LoggerGroup silent;
 
-Currency coin(uint32_t strictFrom = parameters::STRICT_RULES_HEIGHT) {
-  return CurrencyBuilder(silent).strictRulesHeight(strictFrom).currency();
+Currency coin(uint32_t fork = parameters::FORK_HEIGHT) {
+  return CurrencyBuilder(silent).forkHeight(fork).currency();
 }
 
 Transaction spending(std::vector<uint32_t> offsets) {
@@ -52,7 +52,7 @@ TEST("deposits are switched off, not undefined") {
   CHECK(!hasDepositTerm(tx));
 }
 
-TEST("miner reward: the old check stays below the height, the exact one starts at it") {
+TEST("miner reward: the old check stays below the fork, the exact one starts at it") {
   const Currency currency = coin(1000);
   const uint64_t fee = 5;
   const uint64_t reward = 100 + fee;  // getBlockReward() has already added the fee
@@ -67,12 +67,6 @@ TEST("miner reward: the old check stays below the height, the exact one starts a
   CHECK(!currency.isMinerRewardValid(reward - 1, reward, fee, 1000));
 }
 
-TEST("strict rules are not scheduled until the owner sets the height") {
-  CHECK(!coin().strictRulesAt(std::numeric_limits<uint32_t>::max() - 1));
-  CHECK(coin(10).strictRulesAt(10));
-  CHECK(!coin(10).strictRulesAt(9));
-}
-
 TEST("a ring may not name the same output twice") {
   CHECK(!hasDuplicateRingMembers(spending({0})));
   CHECK(!hasDuplicateRingMembers(spending({0, 1, 5})));
@@ -83,6 +77,7 @@ TEST("a ring may not name the same output twice") {
 TEST("the fork changes everything at one height") {
   const Currency live = CurrencyBuilder(silent).currency();
   constexpr uint32_t FORK = parameters::FORK_HEIGHT;
+  CHECK(FORK == 14500000);  // named by the owner of the coin and told to everybody
   CHECK(!live.forkedAt(FORK - 1) && live.forkedAt(FORK));
   CHECK(live.difficultyTargetAt(FORK - 1) == 20 && live.difficultyTargetAt(FORK) == 120);
   CHECK(live.minedMoneyUnlockWindowAt(FORK - 1) == 18 && live.minedMoneyUnlockWindowAt(FORK) == 12);
@@ -107,6 +102,7 @@ TEST("the fork changes everything at one height") {
 TEST("the money is shown in the new scale, a hundred for one of old") {
   const Currency live = CurrencyBuilder(silent).currency();
   CHECK(live.coin() == 1000000 && live.coin() * 100 == parameters::COIN);
+  CHECK(live.formatAmount(live.defaultDustThreshold()) == "0.010000");
   CHECK(live.formatAmount(parameters::COIN) == "100.000000");
   CHECK(live.formatAmount(UINT64_C(1)) == "0.000001");
   CHECK(live.formatAmount(int64_t(-6000000)) == "-6.000000");

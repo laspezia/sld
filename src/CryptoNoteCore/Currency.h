@@ -96,7 +96,6 @@ public:
   uint64_t getTransactionFee(const Transaction& tx) const;
   size_t maxBlockCumulativeSize(uint64_t height) const;
 
-  bool strictRulesAt(uint32_t height) const { return height >= m_strictRulesHeight; }
   // See KNOWN_FORGERY
   bool isKnownForgery(uint32_t height, const Transaction& tx) const;
   // See FORK_HEIGHT
@@ -185,7 +184,6 @@ private:
   uint64_t m_depositMinTotalRateFactor = 0;
   uint64_t m_depositMaxTotalRate = 0;
 
-  uint32_t m_strictRulesHeight = parameters::STRICT_RULES_HEIGHT;
   uint32_t m_forkHeight = parameters::FORK_HEIGHT;
   KnownForgery m_knownForgery = KNOWN_FORGERY;
 
@@ -272,7 +270,6 @@ public:
   CurrencyBuilder& depositMinTotalRateFactor(uint64_t val) { m_currency.m_depositMinTotalRateFactor = val; return *this; }
   CurrencyBuilder& depositMaxTotalRate(uint64_t val) { m_currency.m_depositMaxTotalRate = val; return *this; }
 
-  CurrencyBuilder& strictRulesHeight(uint32_t val) { m_currency.m_strictRulesHeight = val; return *this; }
   CurrencyBuilder& knownForgery(const KnownForgery& val) { m_currency.m_knownForgery = val; return *this; }
   // After testnet(), which has a height of its own
   CurrencyBuilder& forkHeight(uint32_t val) { m_currency.m_forkHeight = val; return *this; }

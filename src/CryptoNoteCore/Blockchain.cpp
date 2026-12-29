@@ -351,7 +351,7 @@ bool Blockchain::pushBlock(const Block& block, const std::vector<Transaction>& t
     const char* fault = nullptr;
     if (block.majorVersion == BLOCK_MAJOR_VERSION_1 && tx.version > TRANSACTION_VERSION_1) {
       fault = "its version is not for this block";
-    } else if (m_currency.strictRulesAt(height) && hasDuplicateRingMembers(tx)) {
+    } else if (m_currency.forkedAt(height) && hasDuplicateRingMembers(tx)) {
       fault = "repeated ring members";
     } else if (!checkTransactionInputs(tx)) {
       fault = "wrong inputs";

@@ -1,6 +1,6 @@
 Fluorine version:
  Build #782
-  - IMPORTANT, THE FORK: at block 15 000 000 (preliminary) the rules of the network change, programs of old stop there. Update before it:
+  - IMPORTANT, THE FORK: at block 14 500 000, about the 29th of January 2027, the rules of the network change, programs of old stop there. Update before it:
       proof of work - Argon2d with 4 MB of memory;
       a block every 2 minutes, it was 20 seconds;
       reward 6 SLD and the same lottery. It was 1 SLD in the new scale, as many coins come out in a day as before;
@@ -8,9 +8,11 @@ Fluorine version:
       the difficulty follows every block. A stop of the network does not leave cheap blocks after it, a wrong time in the blocks gives nothing;
       the branch with more work wins even if it lacks some payment, the payment goes into the next blocks. Before, the nodes could stay on
       different chains for ever;
+      the miner takes exactly his due, and a ring does not name the same coin twice;
     a test chain goes over at block 100;
   - IMPORTANT, THE SCALE: 1 SLD of old programs is shown as 100 SLD, there are 6 digits after the point and not 8. It is the same money, only
     another way to write it. In the answers of the programs to other programs the sums are in the smallest units, they have not changed;
+  - wallets: change goes to the miner only if it is less than 0.01 SLD in the new scale, it used to be 1 SLD;
   - IMPORTANT: the storage is new. At the first start the index of the chain is made again, it takes about 20 minutes. The files
     cache.data, idx.data and chainidx.data are not needed any more, and an older daemon will not work with chain.data after that;
   - IMPORTANT: wallet files are read as before, but an older wallet will not open a file saved by the new one;
