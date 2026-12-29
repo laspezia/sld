@@ -19,6 +19,7 @@ Fluorine version:
   - payment service: listens on 127.0.0.1 unless told otherwise;
   - IMPORTANT, payment service: a payment without a block has 0 confirmations, it used to have millions;
   - IMPORTANT, payment service: a new address is written to the disk before it is told, a crash used to lose its key;
+  - wallet: get_payments lists a payment once even after a change of branch;
   - payment service: a payment that has been sent is not called a failure if the wallet could not be saved;
   - payment service: reset with a new key keeps the old container in a file nearby;
   - many crashes fixed;

@@ -20,6 +20,11 @@
 
 #include <winsock2.h>
 
+#if defined(__SANITIZE_ADDRESS__)
+#include <intrin.h>
+#include <sanitizer/asan_interface.h>
+#endif
+
 namespace System
 {
     namespace
@@ -32,6 +37,18 @@ namespace System
         const size_t STACK_SIZE = 16384;
 
         const size_t RESERVE_STACK_SIZE = 2097152;
+
+#if defined(__SANITIZE_ADDRESS__)
+        // An exception leaves the marks of the frames it has gone through on the stack of a fiber: the sanitizer cleans only
+        // the stack of the thread. The next task would be blamed for them.
+        __declspec(noinline) void cleanFiberStack()
+        {
+            ULONG_PTR low = 0;
+            ULONG_PTR high = 0;
+            GetCurrentThreadStackLimits(&low, &high);
+            ASAN_UNPOISON_MEMORY_REGION(reinterpret_cast<void *>(low), reinterpret_cast<ULONG_PTR>(_AddressOfReturnAddress()) - low);
+        }
+#endif
     } // namespace
 
     Dispatcher::Dispatcher()
@@ -478,6 +495,9 @@ namespace System
         for (;;)
         {
             ++runningContextCount;
+#if defined(__SANITIZE_ADDRESS__)
+            cleanFiberStack();
+#endif
             try
             {
                 context.procedure();
