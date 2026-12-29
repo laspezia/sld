@@ -232,7 +232,10 @@ bool wallet_rpc_server::on_get_messages(const wallet_rpc::COMMAND_RPC_GET_MESSAG
       tx_messages.tx_id = i;
       tx_messages.block_height = tx.blockHeight;
       tx_messages.timestamp = tx.timestamp;
-      std::copy(tx.messages.begin(), tx.messages.end(), std::back_inserter(tx_messages.messages));
+      for (const std::string& message : tx.messages) {
+        // Older wallets put the text into the chain as it came in a request, with the escapes of JSON
+        tx_messages.messages.push_back(Common::jsonUnescape(message));
+      }
 
       res.tx_messages.emplace_back(std::move(tx_messages));
     }

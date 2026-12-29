@@ -234,7 +234,9 @@ void WalletLegacy::initSync() {
   sub.syncStart.height = 0;
 //$$ - sync time start here ///////////////  
 //ttt
-  sub.syncStart.timestamp = m_account.get_createtime() - ACCOUNT_CREATE_TIME_ACCURACY;
+  // A file without the date means from the very beginning, not from a far future
+  const uint64_t created = m_account.get_createtime();
+  sub.syncStart.timestamp = created - std::min<uint64_t>(created, ACCOUNT_CREATE_TIME_ACCURACY);
   
   auto& subObject = m_transfersSync.addSubscription(sub);
   m_transferDetails = &subObject.getContainer();

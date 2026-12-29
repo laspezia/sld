@@ -4,6 +4,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "StringTools.h"
+#include <charconv>
 #include <fstream>
 
 namespace Common {
@@ -356,5 +357,126 @@ std::string timeIntervalToString(uint64_t intervalInSeconds) {
     ".s" + std::to_string(seconds);
 }
 
+
+size_t utf8Length(std::string_view text, size_t at) {
+  const auto byte = [&](size_t i) { return i < text.size() ? static_cast<unsigned char>(text[i]) : 0u; };
+  const unsigned first = byte(at);
+  const size_t length = first < 0x80 ? 1 : first >= 0xc2 && first < 0xe0 ? 2 : first >= 0xe0 && first < 0xf0 ? 3 : first >= 0xf0 && first < 0xf5 ? 4 : 0;
+  if (length == 0 || at + length > text.size()) {
+    return 0;
+  }
+  for (size_t i = 1; i < length; ++i) {
+    if ((byte(at + i) & 0xc0) != 0x80) {
+      return 0;
+    }
+  }
+  const unsigned second = byte(at + 1);
+  const bool isTwice = (first == 0xe0 && second < 0xa0) || (first == 0xf0 && second < 0x90);  // there is a shorter way to write it
+  const bool isNothing = (first == 0xed && second >= 0xa0) || (first == 0xf4 && second >= 0x90);  // there is no such character
+  return isTwice || isNothing ? 0 : length;
+}
+
+std::string printable(std::string_view text) {
+  std::string result;
+  for (size_t i = 0; i < text.size();) {
+    const size_t length = utf8Length(text, i);
+    const unsigned char first = static_cast<unsigned char>(text[i]);
+    const bool isCommand = length == 0 || (length == 1 && (first < 0x20 || first == 0x7f)) || (first == 0xc2 && static_cast<unsigned char>(text[i + 1]) < 0xa0);
+    if (isCommand) {
+      result += ' ';
+    } else {
+      result.append(text.substr(i, length));
+    }
+    i += length == 0 ? 1 : length;
+  }
+  return result;
+}
+
+std::string jsonEscape(std::string_view text) {
+  std::string result;
+  result.reserve(text.size());
+  for (size_t i = 0; i < text.size();) {
+    const size_t length = utf8Length(text, i);
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    if (length == 0) {
+      result += "\xef\xbf\xbd";
+    } else if (length > 1) {
+      result.append(text.substr(i, length));
+    } else if (c == '"' || c == '\\') {
+      result += '\\';
+      result += text[i];
+    } else if (c == '\n') {
+      result += "\\n";
+    } else if (c == '\r') {
+      result += "\\r";
+    } else if (c == '\t') {
+      result += "\\t";
+    } else if (c < 0x20 || c == 0x7f) {
+      const char digits[] = "0123456789abcdef";
+      result += "\\u00";
+      result += digits[c >> 4];
+      result += digits[c & 15];
+    } else {
+      result += text[i];
+    }
+    i += length == 0 ? 1 : length;
+  }
+  return result;
+}
+
+std::string jsonUnescape(std::string_view text) {
+  const auto unit = [&](size_t at, uint32_t& value) {
+    if (at + 6 > text.size() || text[at] != '\\' || text[at + 1] != 'u') {
+      return false;
+    }
+    const auto [end, error] = std::from_chars(text.data() + at + 2, text.data() + at + 6, value, 16);
+    return error == std::errc() && end == text.data() + at + 6;
+  };
+  const auto append = [](std::string& result, uint32_t code) {
+    if (code < 0x80) {
+      result += static_cast<char>(code);
+    } else if (code < 0x800) {
+      result += static_cast<char>(0xc0 | code >> 6);
+      result += static_cast<char>(0x80 | (code & 0x3f));
+    } else if (code < 0x10000) {
+      result += static_cast<char>(0xe0 | code >> 12);
+      result += static_cast<char>(0x80 | (code >> 6 & 0x3f));
+      result += static_cast<char>(0x80 | (code & 0x3f));
+    } else {
+      result += static_cast<char>(0xf0 | code >> 18);
+      result += static_cast<char>(0x80 | (code >> 12 & 0x3f));
+      result += static_cast<char>(0x80 | (code >> 6 & 0x3f));
+      result += static_cast<char>(0x80 | (code & 0x3f));
+    }
+  };
+
+  std::string result;
+  result.reserve(text.size());
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (text[i] != '\\' || i + 1 == text.size()) {
+      result += text[i];
+      continue;
+    }
+    const size_t simple = std::string_view("\"\\/bfnrt").find(text[i + 1]);
+    uint32_t code = 0;
+    if (simple != std::string_view::npos) {
+      result += "\"\\/\b\f\n\r\t"[simple];
+      ++i;
+    } else if (unit(i, code)) {
+      i += 5;
+      uint32_t low = 0;
+      if (code >= 0xd800 && code < 0xdc00 && unit(i + 1, low) && low >= 0xdc00 && low < 0xe000) {
+        code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+        i += 6;
+      } else if (code >= 0xd800 && code < 0xe000) {
+        code = 0xfffd;  // a half of a pair
+      }
+      append(result, code);
+    } else {
+      result += text[i];
+    }
+  }
+  return result;
+}
 
 }

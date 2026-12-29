@@ -511,7 +511,7 @@ void printListTransfersItem(LoggerRef& logger, const WalletLegacyTransaction& tx
 	{
 		std::cout << teal  << " COMMENTS >>" << std::endl;
 		for(int i = 0; i < txInfo.messages.size(); i++)
-			std::cout << cyan << "  " << txInfo.messages[i] << std::endl << grey;
+			std::cout << cyan << "  " << Common::printable(txInfo.messages[i]) << std::endl << grey;
 	}
 //$$$$$$
 }
@@ -524,7 +524,7 @@ void printTxComments(const WalletLegacyTransaction& txInfo)
 	{
 		std::cout  << teal << Common::podToHex(txInfo.hash) << " @ " << get_tx_time_str(txInfo) << " >> " << txInfo.blockHeight << std::endl << grey;;
 		for(int i = 0; i < txInfo.messages.size(); i++)
-			std::cout << cyan << "  " << txInfo.messages[i] << std::endl << grey;;
+			std::cout << cyan << "  " << Common::printable(txInfo.messages[i]) << std::endl << grey;;
 	}
 }
 // --------------------------------
@@ -1510,7 +1510,7 @@ void simple_wallet::externalTransactionCreated(CryptoNote::TransactionId transac
 		{
 			std::cout  << teal << " COMMENTS >>" << std::endl;
 			for(int i = 0; i < txInfo.messages.size(); i++)
-				std::cout << cyan << "  " << txInfo.messages[i] << std::endl << grey;
+				std::cout << cyan << "  " << Common::printable(txInfo.messages[i]) << std::endl << grey;
 		}
 //$$$$
 	}
@@ -2022,7 +2022,7 @@ int main(int argc, char* argv[]) {
 			CryptoNote::simple_wallet tmp_wallet(dispatcher, tmp_currency, logManager);
 			
 			std::cout << yellow << CRYPTONOTE_NAME << " classic wallet app " << teal << PROJECT_VERSION_LONG << grey << std::endl << std::endl;
-			std::cout << "Usage: "<< CRYPTONOTE_TICKER <<" [w --wallet-file=<file>|--generate-new-wallet=<file>] [--daemon-address=<host>:<port>] [<COMMAND>]";
+			std::cout << "Usage: " << CRYPTONOTE_TICKER << "w [--wallet-file=<file>|--generate-new-wallet=<file>] [--daemon-address=<host>:<port>] [<COMMAND>]";
 			std::cout << desc_all << '\n' << tmp_wallet.get_commands_str();
 			return false;
 		} 

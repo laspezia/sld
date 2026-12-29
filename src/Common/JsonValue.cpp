@@ -4,6 +4,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "JsonValue.h"
+#include "StringTools.h"
 #include <iomanip>
 #include <sstream>
 
@@ -605,10 +606,10 @@ std::ostream& operator<<(std::ostream& out, const JsonValue& jsonValue) {
     out << '{';
     auto iter = object.begin();
     if (iter != object.end()) {
-      out << '"' << iter->first << "\":" << iter->second;
+      out << '"' << jsonEscape(iter->first) << "\":" << iter->second;
       ++iter;
       for (; iter != object.end(); ++iter) {
-        out << ",\"" << iter->first << "\":" << iter->second;
+        out << ",\"" << jsonEscape(iter->first) << "\":" << iter->second;
       }
     }
 
@@ -627,7 +628,7 @@ std::ostream& operator<<(std::ostream& out, const JsonValue& jsonValue) {
     break;
   }
   case JsonValue::STRING:
-    out << '"' << *reinterpret_cast<const JsonValue::String*>(jsonValue.valueString) << '"';
+    out << '"' << jsonEscape(*reinterpret_cast<const JsonValue::String*>(jsonValue.valueString)) << '"';
     break;
   }
 
@@ -660,6 +661,7 @@ std::string readStringToken(std::istream& in) {
   char c;
   std::string value;
 
+  bool isEscaped = false;
   while (in) {
     c = readChar(in);
 
@@ -668,6 +670,7 @@ std::string readStringToken(std::istream& in) {
     }
 
     if (c == '\\') {
+      isEscaped = true;
       value += c;
       c = readChar(in);
     }
@@ -675,7 +678,7 @@ std::string readStringToken(std::istream& in) {
     value += c;
   }
 
-  return value;
+  return isEscaped ? jsonUnescape(value) : value;
 }
 
 }

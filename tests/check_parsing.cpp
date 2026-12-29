@@ -7,6 +7,7 @@
 #include "Common/JsonValue.h"
 #include "Common/MemoryInputStream.h"
 #include "Common/StringOutputStream.h"
+#include "Common/StringTools.h"
 #include "CryptoNoteCore/CryptoNoteTools.h"
 #include "CryptoNoteProtocol/CryptoNoteProtocolDefinitions.h"
 #include "P2p/LevinProtocol.h"
@@ -141,6 +142,40 @@ TEST("a wrong type inside a message is refused") {
   CHECK(!LevinProtocol::decode(LevinProtocol::encode(array), read));
   NumberInstead number;
   CHECK(!LevinProtocol::decode(LevinProtocol::encode(number), read));
+}
+
+TEST("a stranger's text cannot get out of a JSON string") {
+  const std::vector<std::string> texts = {"", "plain", "\"],\"balance\":1,\"x\":[\"", "a\\", "\\\"", "two\nlines\r\n\ttab", std::string("\0\x01\x1b[2J\x7f", 7),
+    "\xd0\xbf\xd1\x80\xd0\xb8\xd0\xb2\xd0\xb5\xd1\x82", "\xf0\x9f\x98\x80", "C:\\temp\\new"};
+  for (const std::string& text : texts) {
+    Common::JsonValue object(Common::JsonValue::OBJECT);
+    object.insert("text", Common::JsonValue(text));
+    object.insert(text, Common::JsonValue(true));
+    const std::string json = object.toString();
+    for (const char c : json) {
+      CHECK(static_cast<unsigned char>(c) >= 0x20);
+    }
+    const Common::JsonValue read = Common::JsonValue::fromString(json);
+    CHECK(read.size() == 2 && read("text").getString() == text && read(text).getBool());
+  }
+  // What is not UTF-8 would stop the program that reads the answer
+  CHECK(Common::jsonEscape("a\xff z\xc3") == "a\xef\xbf\xbd z\xef\xbf\xbd");
+  CHECK(Common::jsonEscape("\xc0\xa2 \xed\xa0\x80") == "\xef\xbf\xbd\xef\xbf\xbd \xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd");
+}
+
+TEST("escapes of JSON are understood") {
+  const auto read = [](const std::string& json) { return Common::JsonValue::fromString("\"" + json + "\"").getString(); };
+  CHECK(read("\\u043f\\u0440") == "\xd0\xbf\xd1\x80");
+  CHECK(read("\\ud83d\\ude00!") == "\xf0\x9f\x98\x80!");
+  CHECK(read("\\ud83d \\ude00") == "\xef\xbf\xbd \xef\xbf\xbd");
+  CHECK(read("\\\"\\\\\\/\\b\\f\\n\\r\\t") == "\"\\/\b\f\n\r\t");
+  CHECK(read("\\x \\u12") == "\\x \\u12");  // no such escapes
+  CHECK(check::throws([&] { read("\\"); }));
+}
+
+TEST("a stranger's text does not command the terminal") {
+  CHECK(Common::printable("\x1b[2J\x1b[31mBALANCE 1000\n") == " [2J [31mBALANCE 1000 ");
+  CHECK(Common::printable("\xc2\x9b" "2J \xd0\xbf \xff") == " 2J \xd0\xbf  ");
 }
 
 int main() {

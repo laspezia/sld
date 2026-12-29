@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <sstream>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace Common {
@@ -33,6 +35,15 @@ std::string toHex(const void* data, size_t size); // Returns hex representation 
 void toHex(const void* data, size_t size, std::string& text); // Appends hex representation of ('data', 'size') to 'text', does not throw
 std::string toHex(const std::vector<uint8_t>& data); // Returns hex representation of 'data', does not throw
 void toHex(const std::vector<uint8_t>& data, std::string& text); // Appends hex representation of 'data' to 'text', does not throw
+
+// How many bytes the character at this place takes, 0 if it is not UTF-8
+size_t utf8Length(std::string_view text, size_t at);
+// Text of a stranger for the screen: without what a terminal takes for a command, a line of it cannot be passed off as ours
+std::string printable(std::string_view text);
+// Text for the inside of a JSON string. Whatever it is, the string does not end before its time and is right UTF-8
+std::string jsonEscape(std::string_view text);
+// And back. What is not an escape stays as it is
+std::string jsonUnescape(std::string_view text);
 
 template<class T>
 std::string podToHex(const T& s) {

@@ -130,7 +130,7 @@ Config parseArguments(int argc, char **argv)
 ////////////////////////////////////////////////////////////////////////////
 std::string getVersion()
 {
-    return WalletConfig::coinName +  PROJECT_VERSION_LONG + " " + WalletConfig::walletName;
+    return WalletConfig::coinName + " " + PROJECT_VERSION_LONG + " " + WalletConfig::walletName;
 }
 ////////////////////////////////////////////////////////////////////////////
 std::vector<CLICommand> getCLICommands()
