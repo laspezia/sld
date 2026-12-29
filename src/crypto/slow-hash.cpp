@@ -7,6 +7,9 @@
 
 #if defined(WIN32)
 	#include <Windows.h>
+	#if defined(__SANITIZE_ADDRESS__)
+		#include <sanitizer/asan_interface.h>
+	#endif
 #else
 	#include <sys/mman.h>
 #endif
@@ -28,6 +31,10 @@ namespace Crypto {
 		if (data == nullptr) {
 		  throw bad_alloc();
 		}
+#if defined(__SANITIZE_ADDRESS__)
+		// The sanitizer does not see VirtualAlloc and still remembers what was here before, the stack of a fiber for one
+		ASAN_UNPOISON_MEMORY_REGION(data, MAP_SIZE);
+#endif
 	  }
 
 	  cn_context::~cn_context() {

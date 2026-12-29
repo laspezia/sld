@@ -440,6 +440,7 @@ private:
 struct Ring {
   uint32_t height;
   const Transaction* tx;
+  Crypto::Hash prefix;  // the same for all inputs: some transactions have thousands of them
   size_t input;
   std::vector<const Crypto::PublicKey*> keys;
   std::vector<Finding> findings;
@@ -455,14 +456,13 @@ bool isMainSubgroup(const Crypto::KeyImage& image) {
 void checkRing(Ring& ring) {
   const KeyInput& input = std::get<KeyInput>(ring.tx->inputs[ring.input]);
   const auto& signatures = ring.tx->signatures[ring.input];
-  const Crypto::Hash prefix = getObjectHash(static_cast<const TransactionPrefix&>(*ring.tx));
 
   // The daemon asks for this only after block 385000: before it a coin could have been spent several times over.
   if (!isMainSubgroup(input.keyImage)) {
     ring.findings.push_back({"forged key image", Common::podToHex(input.keyImage)});
   }
   if (ring.keys.size() == signatures.size() &&
-      !Crypto::check_ring_signature(prefix, input.keyImage, ring.keys, signatures.data())) {
+      !Crypto::check_ring_signature(ring.prefix, input.keyImage, ring.keys, signatures.data())) {
     ring.findings.push_back({"wrong ring signature", Common::podToHex(getObjectHash(*ring.tx))});
   }
 }
@@ -470,12 +470,14 @@ void checkRing(Ring& ring) {
 void collectRings(const StoredBlock& stored, uint32_t height, bool wanted, const Currency& currency, RingOutputs& outputs,
     std::vector<Ring>& rings) {
   for (const auto& [tx, globalIndexes] : stored.transactions) {
+    const bool hasRings = wanted && !tx.signatures.empty();
+    const Crypto::Hash prefix = hasRings ? getObjectHash(static_cast<const TransactionPrefix&>(tx)) : Crypto::Hash{};
     for (size_t i = 0; wanted && i < tx.inputs.size(); ++i) {
       if (tx.inputs[i].type() != typeid(KeyInput)) {
         continue;
       }
       const KeyInput& input = std::get<KeyInput>(tx.inputs[i]);
-      Ring ring{height, &tx, i, {}, {}};
+      Ring ring{height, &tx, prefix, i, {}, {}};
       for (const uint32_t index : relative_output_offsets_to_absolute(input.outputIndexes)) {
         const RingOutputs::Output* output = outputs.find(input.amount, index);
         if (output == nullptr) {
