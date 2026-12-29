@@ -264,7 +264,8 @@ bool Blockchain::checkTransactionInputs(const Transaction& tx, uint32_t* maxUsed
   }
 
   const Crypto::Hash prefixHash = getObjectHash(static_cast<const TransactionPrefix&>(tx));
-  const bool isUnderCheckpoints = isInCheckpointZone(getCurrentBlockchainHeight());
+  const uint32_t height = getCurrentBlockchainHeight();
+  const bool isTrusted = isInCheckpointZone(height) || m_currency.isKnownForgery(height, tx);
   // The work ahead grows only while everything is right: a thousand forged signatures must not cost much more than one.
   size_t portion = 1;
   size_t prepared = 0;
@@ -278,12 +279,12 @@ bool Blockchain::checkTransactionInputs(const Transaction& tx, uint32_t* maxUsed
         logger(DEBUGGING) << "Key image already spent in blockchain: " << Common::podToHex(key->keyImage);
         return false;
       }
-      if (!isUnderCheckpoints && i >= prepared) {
+      if (!isTrusted && i >= prepared) {
         m_checks.prepare(tx, i, portion, [this](const KeyInput& input) { return readRing(input); });
         prepared = i + portion;
         portion *= 2;
       }
-      if (!isUnderCheckpoints && !checkKeyInput(tx, prefixHash, i, maxUsedHeight)) {
+      if (!isTrusted && !checkKeyInput(tx, prefixHash, i, maxUsedHeight)) {
         logger(INFO, BRIGHT_RED) << "Failed to check ring signature for tx " << getObjectHash(tx);
         return false;
       }

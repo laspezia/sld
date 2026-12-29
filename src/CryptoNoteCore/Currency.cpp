@@ -397,6 +397,10 @@ bool Currency::isMinerRewardValid(uint64_t minerReward, uint64_t reward, uint64_
   return minerReward >= reward && minerReward <= reward + fee;
 }
 // --------------------------------///
+bool Currency::isKnownForgery(uint32_t height, const Transaction& tx) const {
+  return height == m_knownForgery.height && Common::podToHex(getObjectHash(tx)) == m_knownForgery.transactionId;
+}
+// --------------------------------///
 uint64_t Currency::calculateInterest(uint64_t amount, uint32_t term) const {
   if (!depositsEnabled()) {
     return 0;

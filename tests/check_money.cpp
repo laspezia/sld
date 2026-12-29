@@ -57,13 +57,16 @@ TEST("coins that are not ripe, forged signatures and invented money are refused"
   const std::vector<Coin> coins = enrich(node, alice);
   node.mine(alice.address);
 
-  const auto inBlock = [&](const Transaction& tx) {
+  const auto blockWith = [&](const Transaction& tx) {
     difficulty_type difficulty = 0;
     Block block = node.next(alice.address, difficulty);
     block.transactionHashes = {getObjectHash(tx)};
+    // The miner takes the fee, or the block would be refused for that
+    block.baseTransaction.outputs.back().amount += fee;
     require(check::prove(block, difficulty), "the proof of work is found");
-    return node.take({Common::asString(toBinaryArray(block)), {Common::asString(toBinaryArray(tx))}});
+    return block_complete_entry{Common::asString(toBinaryArray(block)), {Common::asString(toBinaryArray(tx))}};
   };
+  const auto inBlock = [&](const Transaction& tx) { return node.take(blockWith(tx)); };
 
   const Transaction green = pay(alice, biggest(node.coins(alice, node.height() - 1, node.height())), bob.address, fee);
   CHECK(node.send(green).m_verification_failed);
@@ -87,6 +90,11 @@ TEST("coins that are not ripe, forged signatures and invented money are refused"
   CHECK(node.send(greedy).m_verification_failed);
   CHECK(isRefused(inBlock(greedy)));
 
+  // The same block is good with a good payment
+  Node other("wrong2");
+  other.copy(node);
+  CHECK(other.take(blockWith(pay(alice, coin, bob.address, fee))).m_added_to_main_chain);
+
   difficulty_type difficulty = 0;
   Block generous = node.next(alice.address, difficulty);
   generous.baseTransaction.outputs.back().amount += 1;
@@ -97,6 +105,41 @@ TEST("coins that are not ripe, forged signatures and invented money are refused"
   CHECK(!node.take({Common::asString(toBinaryArray(lazy)), {}}).m_added_to_main_chain);
   CHECK(node.pool() == 0);
   CHECK(node.send(pay(alice, coin, bob.address, fee)).m_added_to_pool);
+}
+
+TEST("a forged payment that is known by its height and hash stays, no other one") {
+  Node node("forged");
+  const AccountKeys alice = newAccount();
+  const AccountKeys bob = newAccount();
+  const uint64_t fee = node.currency.minimumFee();
+  const std::vector<Coin> coins = enrich(node, alice);
+  const auto forge = [&](const Coin& coin) {
+    Transaction tx = pay(alice, coin, bob.address, fee);
+    reinterpret_cast<uint8_t*>(&tx.signatures[0][0])[5] ^= 1;
+    return tx;
+  };
+  const Transaction known = forge(coins[0]);
+  const Transaction another = forge(coins[1]);
+  const uint32_t height = node.height();
+  const auto block = [&](const Transaction& tx) {
+    difficulty_type difficulty = 0;
+    Block result = node.next(alice.address, difficulty);
+    result.transactionHashes = {getObjectHash(tx)};
+    result.baseTransaction.outputs.back().amount += fee;
+    require(check::prove(result, difficulty), "the proof of work is found");
+    return block_complete_entry{Common::asString(toBinaryArray(result)), {Common::asString(toBinaryArray(tx))}};
+  };
+
+  const std::string id = Common::podToHex(getObjectHash(known));
+  Node right("forged-right", true, parameters::FORK_HEIGHT_TESTNET, {height, id.c_str()});
+  Node wrong("forged-wrong", true, parameters::FORK_HEIGHT_TESTNET, {height + 1, id.c_str()});
+  right.copy(node);
+  wrong.copy(node);
+  CHECK(isRefused(node.take(block(known))) && isRefused(wrong.take(block(known))));
+  CHECK(isRefused(right.take(block(another))) && right.height() == height);
+  CHECK(right.take(block(known)).m_added_to_main_chain && right.received(bob) == coins[0].amount - fee);
+  // The coin has been spent for good
+  CHECK(right.send(pay(alice, coins[0], alice.address, fee)).m_verification_failed);
 }
 
 TEST("a ring hides the coin and is checked as a whole") {

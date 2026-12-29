@@ -53,9 +53,10 @@ struct Coin {
 
 class Node {
 public:
-  explicit Node(const std::string& name, bool fresh = true, uint32_t forkHeight = parameters::FORK_HEIGHT_TESTNET) :
+  explicit Node(const std::string& name, bool fresh = true, uint32_t forkHeight = parameters::FORK_HEIGHT_TESTNET,
+      const KnownForgery& known = KNOWN_FORGERY) :
       folder(std::filesystem::temp_directory_path() / ("soldo-check-coins-" + name)),
-      currency(CurrencyBuilder(log()).testnet(true).forkHeight(forkHeight).currency()),
+      currency(CurrencyBuilder(log()).testnet(true).forkHeight(forkHeight).knownForgery(known).currency()),
       node(std::make_unique<core>(currency, nullptr, log())) {
     if (fresh) {
       std::filesystem::remove_all(folder);

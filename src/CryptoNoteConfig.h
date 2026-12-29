@@ -221,6 +221,15 @@ namespace CryptoNote
 		"s1_soldo:33710",  
 	};
 
+	// The only payment in the chain whose ring signature is wrong: the daemon of 2020 did not look at them. It took 70 smallest units. The block is
+	// long buried and later payments may stand on it, so it stays, by its height and hash. Nothing else like that gets in.
+	struct KnownForgery {
+		uint32_t height;
+		const char* transactionId;
+	};
+
+	inline constexpr KnownForgery KNOWN_FORGERY = { 3806175, "a75255b29f99d8ade1403ffde3cb3987f5525b53beb1fe889d42957c2f9378db" };
+
 	struct CheckpointData {
 		uint32_t height;
 		const char* blockId;

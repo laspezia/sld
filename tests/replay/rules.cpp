@@ -555,7 +555,11 @@ void checkRules(ChainFile& chain, const Currency& currency, const Options& optio
     forEach(rings.size(), options.threads, [&](size_t i, unsigned) { checkRing(rings[i]); });
     for (const Ring& ring : rings) {
       for (const Finding& finding : ring.findings) {
-        report.add(ring.height, finding);
+        if (currency.isKnownForgery(ring.height, *ring.tx)) {
+          report.add(ring.height, {"the known forgery, see KNOWN_FORGERY", finding.kind + " " + finding.detail, false});
+        } else {
+          report.add(ring.height, finding);
+        }
       }
     }
     checked += rings.size();
