@@ -8,9 +8,9 @@
 
 namespace System {
 
-TcpStreambuf::TcpStreambuf(TcpConnection& connection) : connection(connection) {
+TcpStreambuf::TcpStreambuf(TcpConnection& connection) : connection(connection), readBuf(64 * 1024), writeBuf(64 * 1024) {
   setg(&readBuf.front(), &readBuf.front(), &readBuf.front());
-  setp(reinterpret_cast<char*>(&writeBuf.front()), reinterpret_cast<char *>(&writeBuf.front() + writeBuf.max_size()));
+  setp(reinterpret_cast<char*>(&writeBuf.front()), reinterpret_cast<char *>(writeBuf.data() + writeBuf.size()));
 }
 
 TcpStreambuf::~TcpStreambuf() {
@@ -44,7 +44,7 @@ std::streambuf::int_type TcpStreambuf::underflow() {
 
   size_t bytesRead;
   try {
-    bytesRead = connection.read(reinterpret_cast<uint8_t*>(&readBuf.front()), readBuf.max_size());
+    bytesRead = connection.read(reinterpret_cast<uint8_t*>(&readBuf.front()), readBuf.size());
   } catch (std::exception&) {
     return traits_type::eof();
   }

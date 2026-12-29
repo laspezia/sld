@@ -5,9 +5,9 @@
 
 #pragma once
 
-#include <array>
 #include <cstdint>
 #include <streambuf>
+#include <vector>
 
 namespace System {
 
@@ -22,8 +22,10 @@ public:
 
 private:
   TcpConnection& connection;
-  std::array<char, 4096> readBuf;
-  std::array<uint8_t, 1024> writeBuf;
+  // Every trip to the system costs more than the bytes, and an answer to a wallet takes a megabyte. Not inside the object: it
+  // lives on the stack of a coroutine, and that one is small.
+  std::vector<char> readBuf;
+  std::vector<uint8_t> writeBuf;
 
   std::streambuf::int_type overflow(std::streambuf::int_type ch) override;
   int sync() override;

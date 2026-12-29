@@ -225,11 +225,13 @@ size_t HttpParser::getBodyLen(const HttpRequest::Headers& headers) {
 }
 
 void HttpParser::readBody(std::istream& stream, std::string& body, const size_t bodyLen) {
-  size_t read = 0;
-
-  while (stream.good() && read < bodyLen) {
-    body += stream.get();
-    ++read;
+  // The length is only a promise: memory is taken as the bytes come
+  constexpr size_t PORTION = 64 * 1024;
+  while (stream.good() && body.size() < bodyLen) {
+    const size_t before = body.size();
+    body.resize(before + std::min(PORTION, bodyLen - before));
+    stream.read(&body[before], static_cast<std::streamsize>(body.size() - before));
+    body.resize(before + static_cast<size_t>(stream.gcount()));
   }
 
   throwIfNotGood(stream);

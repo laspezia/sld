@@ -1523,6 +1523,11 @@ void simple_wallet::externalTransactionCreated(CryptoNote::TransactionId transac
 // --------------------------------
 void simple_wallet::synchronizationCompleted(std::error_code result) {
 	std::unique_lock<std::mutex> lock(m_walletSynchronizedMutex);
+	if (result && result != std::errc::interrupted && !m_walletSynchronized) {
+		// Without a word the wallet would look empty, for instance right after the start of the node
+		std::cout << std::endl << yellow << "The node cannot give blocks yet: " << result.message() << std::endl
+			<< "The wallet will go on by itself as soon as it can. Until then the balance is not complete." << std::endl << grey;
+	}
 	m_walletSynchronized = true;
 	m_walletSynchronizedCV.notify_one();
 }
