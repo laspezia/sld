@@ -43,6 +43,23 @@ Commands in the console of the node:
 A node that has been off for a long time has to check a lot of new blocks. It uses half of the processor for that,
 `check-threads` in `sldd.conf` changes it.
 
+### As a Windows service
+
+`slddsvc` is the same node without a window. It starts together with Windows, before anybody logs in, and is started again if it falls.
+Stop `sldd` first: only one of them can work with a chain. Then in a console opened as administrator:
+
+    slddsvc install --data-dir D:\sld
+
+Without `--data-dir` it takes the folder from `sldd.conf`, or the usual one of the user who installs it. The other settings are in the
+same `sldd.conf`, the log is `slddsvc.log` in the data directory.
+
+- `slddsvc status`, `slddsvc stop`, `slddsvc start`;
+- `slddsvc uninstall` - take it out, the chain stays;
+- `slddsvc run` - work in this window without installing, to try.
+
+The service has an account of its own that may only write to the folder with the chain. There is no console: to use its commands stop
+the service and start `sldd`.
+
 ### Checkpoints
 
 The program knows the hashes of some blocks: the chain up to the last of them is checked quickly, and nobody can replace it. Newer

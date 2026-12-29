@@ -34,12 +34,10 @@ namespace {
 
 #if defined(WIN32)
 BOOL WINAPI winHandler(DWORD type) {
-  if (CTRL_C_EVENT == type || CTRL_BREAK_EVENT == type) {
-    handleSignal();
-    return TRUE;
-  } else {
-    std::cerr << "Got control signal " << type << ". Exiting without saving...";
-    return FALSE;
+  handleSignal();
+  if (CTRL_C_EVENT != type && CTRL_BREAK_EVENT != type) {
+    // The window is being closed, or Windows is. The program is killed as soon as this function returns, and the chain is still being closed
+    Sleep(INFINITE);
   }
   return TRUE;
 }

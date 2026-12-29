@@ -18,7 +18,7 @@ $name = "soldo-$version-windows-x64"
 $folder = Join-Path $Out $name
 if (Test-Path $folder) { Remove-Item $folder -Recurse }
 [void](New-Item -ItemType Directory $folder)
-foreach ($program in $programs) { Copy-Item (Join-Path $Windows "$program.exe") $folder }
+foreach ($program in $programs + 'slddsvc') { Copy-Item (Join-Path $Windows "$program.exe") $folder }
 foreach ($text in $texts) { Copy-Item "$root\$text" $folder }
 [void](New-Item -ItemType Directory "$folder\licenses")
 foreach ($license in $licenses) { Copy-Item "$root\external\$license\LICENSE" "$folder\licenses\$license.txt" }

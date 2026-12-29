@@ -45,6 +45,11 @@ target_link_libraries(Rpc PUBLIC P2P Http CryptoNoteCore)
 target_link_libraries(BlockchainExplorer PUBLIC CryptoNoteCore)
 
 soldo_program(Daemon Daemon sldd CryptoNoteCore P2P Rpc)
+if(WIN32)
+  # The same node as a service
+  soldo_program(DaemonService DaemonService slddsvc CryptoNoteCore P2P Rpc)
+  target_sources(DaemonService PRIVATE Daemon/Daemon.cpp Daemon/Daemon.h Daemon/DaemonCommandsHandler.cpp Daemon/DaemonCommandsHandler.h)
+endif()
 soldo_program(Genesis Genesis sldg CryptoNoteCore)
 
 if(SOLDO_WALLETS)

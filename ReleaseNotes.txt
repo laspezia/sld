@@ -15,6 +15,8 @@ Fluorine version:
     cache.data, idx.data and chainidx.data are not needed any more, and an older daemon will not work with chain.data after that;
   - IMPORTANT: wallet files are read as before, but an older wallet will not open a file saved by the new one;
   - daemon: IPv6 along with IPv4;
+  - slddsvc: the node as a Windows service, "slddsvc install" puts it in, see README.md;
+  - daemon: closing the window closes the chain first, it used to be cut off;
   - daemon: settings in sldd.conf next to the program, everything the command line has;
   - daemon: rollback command and --rollback option, the last blocks are taken again from the network;
   - daemon: the chain survives a power cut;

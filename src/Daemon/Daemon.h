@@ -1,0 +1,25 @@
+// The node itself. It lives in a console program (main.cpp) and in a Windows service (src/DaemonService).
+#pragma once
+
+#include <functional>
+#include <string>
+
+// Who runs the node. The defaults are for the console.
+struct DaemonHost {
+  // No window: no commands from the keyboard, nothing is printed, the log is with the chain and not with the program
+  bool isService = false;
+  // The node works. Whoever wants to stop it calls what is given here, from any thread
+  std::function<void(std::function<void()> stop)> onRunning = [](std::function<void()>) {};
+};
+
+// Returns when the node has stopped and the chain is closed. 0 - it has been asked to
+int runDaemon(int argc, char* argv[], const DaemonHost& host);
+
+struct DaemonPlaces {
+  std::string dataFolder;
+  bool isDataFolderNamed = false;  // in the command line or in the settings file, not by default
+  std::string logFile;
+};
+
+// Where a service with this command line would work. Throws if there is a mistake in the options
+DaemonPlaces findDaemonPlaces(int argc, char* argv[]);

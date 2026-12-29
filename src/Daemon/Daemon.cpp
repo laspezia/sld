@@ -1,6 +1,8 @@
 // Copyright (c) 2011-2016 The Cryptonote developers
 // Copyright (c) 2014-2017 XDN-project developers
 //----------------------------------------------------------------------------------------------------------------------
+#include "Daemon.h"
+
 #include "rulez.h"
 #include "version.h"
 
@@ -59,7 +61,7 @@ namespace
 bool command_line_preprocessor(const Common::ProgramOptions::variables_map& vm, LoggerRef& logger);
 
 //----------------------------------------------------------------------------------------------------------------------
-JsonValue buildLoggerConfiguration(Level level, const std::string& logfile) {
+JsonValue buildLoggerConfiguration(Level level, const std::string& logfile, bool hasConsole) {
   JsonValue loggerConfiguration(JsonValue::OBJECT);
   loggerConfiguration.insert("globalLevel", static_cast<int64_t>(level));
 
@@ -69,6 +71,9 @@ JsonValue buildLoggerConfiguration(Level level, const std::string& logfile) {
   fileLogger.insert("type", "file");
   fileLogger.insert("filename", logfile);
   fileLogger.insert("level", static_cast<int64_t>(TRACE));
+  if (!hasConsole) {
+    return loggerConfiguration;
+  }
 
   JsonValue& consoleLogger = cfgLoggers.pushBack(JsonValue::OBJECT);
   consoleLogger.insert("type", "console");
@@ -164,7 +169,83 @@ void readCheckpoints(const std::string& name, bool isWanted, Checkpoints& checkp
   }
 }
 //----------------------------------------------------------------------------------------------------------------------
-int main(int argc, char* argv[])
+// From the command line and the settings file. False: there is nothing to do, everything has been said
+bool readOptions(int argc, char* argv[], po::variables_map& vm, std::string& settingsFile) {
+  po::options_description desc_cmd_only("Command line options");
+  po::options_description desc_cmd_sett("Command line options and settings options");
+
+  command_line::add_arg(desc_cmd_only, command_line::arg_help);
+  command_line::add_arg(desc_cmd_only, command_line::arg_version);
+  command_line::add_arg(desc_cmd_only, arg_os_version);
+  // tools::get_default_data_dir() can't be called during static initialization
+  command_line::add_arg(desc_cmd_sett, command_line::arg_data_dir, Tools::getDefaultDataDirectory());
+  command_line::add_arg(desc_cmd_only, arg_config_file);
+  command_line::add_arg(desc_cmd_only, arg_rollback);
+
+  command_line::add_arg(desc_cmd_sett, arg_checkpoints);
+  command_line::add_arg(desc_cmd_sett, arg_log_file);
+  command_line::add_arg(desc_cmd_sett, arg_log_level);
+  command_line::add_arg(desc_cmd_sett, arg_console);
+  command_line::add_arg(desc_cmd_sett, arg_testnet_on);
+
+  RpcServerConfig::initOptions(desc_cmd_sett);
+  CoreConfig::initOptions(desc_cmd_sett);
+  NetNodeConfig::initOptions(desc_cmd_sett);
+  MinerConfig::initOptions(desc_cmd_sett);
+
+  po::options_description desc_options("Allowed options");
+  desc_options.add(desc_cmd_only).add(desc_cmd_sett);
+
+  return command_line::handle_error_helper(desc_options, [&]()
+  {
+    // Without the list of positional options a word that belongs to nothing would be dropped silently.
+    po::store(po::command_line_parser(argc, argv).options(desc_options).positional({}).run(), vm);
+
+    if (command_line::get_arg(vm, command_line::arg_help))
+    {
+      std::cout << CryptoNote::CRYPTONOTE_NAME << " " << PROJECT_VERSION_LONG << ENDL << ENDL;
+      std::cout << desc_options << std::endl;
+      	
+      return false;
+    }
+
+    std::filesystem::path config = command_line::get_arg(vm, arg_config_file);
+    if (config.empty()) {
+      config = findSettings(std::filesystem::path(argv[0]).parent_path(), command_line::get_arg(vm, command_line::arg_data_dir));
+    } else if (!std::filesystem::exists(config)) {
+      throw std::runtime_error("no settings file " + config.string());
+    }
+    if (!config.empty()) {
+      std::ifstream file(config);
+      po::store(po::parse_config_file(file, desc_cmd_sett), vm);
+      settingsFile = config.string();
+    }
+    po::notify(vm);
+    return true;
+  });
+}
+//----------------------------------------------------------------------------------------------------------------------
+std::string findLogFile(const po::variables_map& vm, const char* program, bool isService) {
+  const std::string module = Common::NativePathToGeneric(program);
+  // A service may write only where the chain is
+  const std::string folder = isService ? Common::NativePathToGeneric(command_line::get_arg(vm, command_line::arg_data_dir)) : Common::GetPathDirectory(module);
+  const std::string named = Common::NativePathToGeneric(command_line::get_arg(vm, arg_log_file));
+  if (named.empty()) {
+    return isService ? Common::CombinePath(folder, Common::ReplaceExtenstion(std::filesystem::path(program).filename().string(), ".log")) : Common::ReplaceExtenstion(module, ".log");
+  }
+  return Common::HasParentPath(named) ? named : Common::CombinePath(folder, named);
+}
+//----------------------------------------------------------------------------------------------------------------------
+DaemonPlaces findDaemonPlaces(int argc, char* argv[]) {
+  po::variables_map vm;
+  std::string settingsFile;
+  if (!readOptions(argc, argv, vm, settingsFile)) {
+    throw std::runtime_error("the options are wrong");
+  }
+  return {command_line::get_arg(vm, command_line::arg_data_dir), !vm[command_line::arg_data_dir.name].defaulted(), findLogFile(vm, argv[0], true)};
+}
+//----------------------------------------------------------------------------------------------------------------------
+int runDaemon(int argc, char* argv[], const DaemonHost& host)
 {
 #ifdef WIN32
 	_CrtSetDbgFlag ( _CRTDBG_ALLOC_MEM_DF | _CRTDBG_LEAK_CHECK_DF );
@@ -174,79 +255,21 @@ int main(int argc, char* argv[])
   LoggerRef logger(logManager, "daemon");
 
   try {
-    po::options_description desc_cmd_only("Command line options");
-    po::options_description desc_cmd_sett("Command line options and settings options");
-
-    command_line::add_arg(desc_cmd_only, command_line::arg_help);
-    command_line::add_arg(desc_cmd_only, command_line::arg_version);
-    command_line::add_arg(desc_cmd_only, arg_os_version);
-    // tools::get_default_data_dir() can't be called during static initialization
-    command_line::add_arg(desc_cmd_sett, command_line::arg_data_dir, Tools::getDefaultDataDirectory());
-    command_line::add_arg(desc_cmd_only, arg_config_file);
-    command_line::add_arg(desc_cmd_only, arg_rollback);
-
-    command_line::add_arg(desc_cmd_sett, arg_checkpoints);
-    command_line::add_arg(desc_cmd_sett, arg_log_file);
-    command_line::add_arg(desc_cmd_sett, arg_log_level);
-    command_line::add_arg(desc_cmd_sett, arg_console);
-    command_line::add_arg(desc_cmd_sett, arg_testnet_on);
-
-    RpcServerConfig::initOptions(desc_cmd_sett);
-    CoreConfig::initOptions(desc_cmd_sett);
-    NetNodeConfig::initOptions(desc_cmd_sett);
-    MinerConfig::initOptions(desc_cmd_sett);
-
-    po::options_description desc_options("Allowed options");
-    desc_options.add(desc_cmd_only).add(desc_cmd_sett);
-
     po::variables_map vm;
     std::string settingsFile;
-    bool r = command_line::handle_error_helper(desc_options, [&]()
-    {
-      // Without the list of positional options a word that belongs to nothing would be dropped silently.
-      po::store(po::command_line_parser(argc, argv).options(desc_options).positional({}).run(), vm);
-
-      if (command_line::get_arg(vm, command_line::arg_help))
-      {
-        std::cout << CryptoNote::CRYPTONOTE_NAME << " " << PROJECT_VERSION_LONG << ENDL << ENDL;
-        std::cout << desc_options << std::endl;
-        	
-        return false;
-      }
-
-      std::filesystem::path config = command_line::get_arg(vm, arg_config_file);
-      if (config.empty()) {
-        config = findSettings(std::filesystem::path(argv[0]).parent_path(), command_line::get_arg(vm, command_line::arg_data_dir));
-      } else if (!std::filesystem::exists(config)) {
-        throw std::runtime_error("no settings file " + config.string());
-      }
-      if (!config.empty()) {
-        std::ifstream file(config);
-        po::store(po::parse_config_file(file, desc_cmd_sett), vm);
-        settingsFile = config.string();
-      }
-      po::notify(vm);
-      return true;
-    });
-
-    if (!r)
+    if (!readOptions(argc, argv, vm, settingsFile)) {
       return 1;
+    }
   
-    auto modulePath = Common::NativePathToGeneric(argv[0]);
-    auto cfgLogFile = Common::NativePathToGeneric(command_line::get_arg(vm, arg_log_file));
-
-    if (cfgLogFile.empty()) {
-      cfgLogFile = Common::ReplaceExtenstion(modulePath, ".log");
-    } else {
-      if (!Common::HasParentPath(cfgLogFile)) {
-        cfgLogFile = Common::CombinePath(Common::GetPathDirectory(modulePath), cfgLogFile);
-      }
+    const std::string cfgLogFile = findLogFile(vm, argv[0], host.isService);
+    if (host.isService) {
+      Tools::create_directories_if_necessary(command_line::get_arg(vm, command_line::arg_data_dir));
     }
 
     Level cfgLogLevel = static_cast<Level>(static_cast<int>(Logging::ERROR) + command_line::get_arg(vm, arg_log_level));
 
     // configure logging
-    logManager.configure(buildLoggerConfiguration(cfgLogLevel, cfgLogFile));
+    logManager.configure(buildLoggerConfiguration(cfgLogLevel, cfgLogFile, !host.isService));
 
     logger(INFO,CYAN) << CryptoNote::CRYPTONOTE_NAME << " daemon " << PROJECT_VERSION_LONG;
 
@@ -352,7 +375,7 @@ int main(int argc, char* argv[])
     }
 
     // start components
-    if (!command_line::has_arg(vm, arg_console)) {
+    if (!host.isService && !command_line::has_arg(vm, arg_console)) {
       dch.start_handling();
     }
 
@@ -362,10 +385,13 @@ int main(int argc, char* argv[])
 	rpcServer.set_public_node(rpcConfig.is_public_node);
     logger(INFO) << "Core rpc server started ok";
 
-    Tools::SignalHandler::install([&dch, &p2psrv] {
-      p2psrv.sendStopSignal();
-      dch.stop_handling();
-    });
+    if (!host.isService) {
+      Tools::SignalHandler::install([&dch, &p2psrv] {
+        p2psrv.sendStopSignal();
+        dch.stop_handling();
+      });
+    }
+    host.onRunning([&p2psrv] { p2psrv.sendStopSignal(); });
 
     logger(INFO) << "Starting p2p net loop...";
     p2psrv.run();
