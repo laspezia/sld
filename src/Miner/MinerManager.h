@@ -56,6 +56,7 @@ private:
   void stopBlockchainMonitoring();
 
   bool submitBlock(const CryptoNote::Block& minedBlock, const std::string& daemonHost, uint16_t daemonPort);
+  CryptoNote::BlockMiningParameters waitForMiningParameters();
   CryptoNote::BlockMiningParameters requestMiningParameters(System::Dispatcher& dispatcher, const std::string& daemonHost, uint16_t daemonPort, const std::string& miningAddress);
 
   void adjustBlockTemplate(CryptoNote::Block& blockTemplate) const;

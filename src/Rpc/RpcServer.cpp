@@ -934,6 +934,9 @@ namespace {
 }
 
 bool RpcServer::on_getblocktemplate(const COMMAND_RPC_GETBLOCKTEMPLATE::request& req, COMMAND_RPC_GETBLOCKTEMPLATE::response& res) {
+  if (m_p2p.get_payload_object().isAlone()) {
+    throw JsonRpc::JsonRpcError{ CORE_RPC_ERROR_CODE_CORE_BUSY, "The node has no neighbours, nobody would take the block. --below-minimum allows to mine alone" };
+  }
   if (req.reserve_size > TX_EXTRA_NONCE_MAX_COUNT) {
     throw JsonRpc::JsonRpcError{ CORE_RPC_ERROR_CODE_TOO_BIG_RESERVE_SIZE, "To big reserved size, maximum 255" };
   }

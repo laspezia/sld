@@ -77,6 +77,17 @@ A node that has got onto a wrong branch goes back to the last right checkpoint b
 A damaged file, or one that does not agree with the program, stops the node. Take the file only from somebody you trust: a false one
 leads the node to a false chain.
 
+### A node alone
+
+A node does not mine while it has no neighbours or has not caught up with them: nobody would take its blocks, and it would build a dead
+branch of its own. `start_mining` may be given at any time, the work begins when there is somebody to show the blocks to.
+
+If there has been nobody for 5 minutes and the network by the difficulty of the last blocks has less than 1 KH/s (4 KH/s after the
+fork, Argon2 gives about four times more hashes on the same machines), the chain looks like such a branch. The node throws the last 100
+blocks away and starts anew. It does so once, until there are neighbours or new blocks, and never touches the blocks under the checkpoints.
+
+`below-minimum = true` in `sldd.conf`, or `--below-minimum`, forbids both. It is for the one who starts a network or keeps its last node.
+
 ### If the node finds nobody
 
 Name a node you know in `sldd.conf`, a line for each:

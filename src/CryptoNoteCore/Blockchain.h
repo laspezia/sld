@@ -63,6 +63,7 @@ public:
   bool init(const std::string& folder, bool loadExisting);
   // Those that are known and new ones from our own chain, to be given to other nodes
   std::map<uint32_t, Crypto::Hash> makeCheckpoints();
+  uint32_t blocksAboveCheckpoints();
   bool deinit();
 
   // ---- Adding blocks and taking them off

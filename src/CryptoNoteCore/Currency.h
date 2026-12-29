@@ -105,6 +105,10 @@ public:
   uint32_t minedMoneyUnlockWindowAt(uint64_t height) const {
     return static_cast<uint32_t>(forkedAt(height) ? parameters::MINED_MONEY_UNLOCK_WINDOW_FORK : m_minedMoneyUnlockWindow);
   }
+  // See LEAST_HASHRATE. The same machines give more hashes after the fork
+  uint64_t leastHashrateAt(uint64_t height) const {
+    return forkedAt(height) ? parameters::LEAST_HASHRATE * parameters::ARGON2_SPEEDUP_NUMERATOR / parameters::ARGON2_SPEEDUP_DENOMINATOR : parameters::LEAST_HASHRATE;
+  }
   // reward is what getBlockReward() returned: the fee is already inside
   bool isMinerRewardValid(uint64_t minerReward, uint64_t reward, uint64_t fee, uint32_t height) const;
 

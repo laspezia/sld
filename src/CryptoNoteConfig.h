@@ -120,6 +120,12 @@ namespace CryptoNote
 		// 5. The miner takes exactly his due, not up to one more sum of the fees, and a ring does not name the same coin twice. The old blocks have
 		// never broken this, only nobody forbade it.
 
+		// A node without neighbours makes a branch of its own, and nobody will take it. When it has been alone for so long and the chain has less
+		// power behind it than this, the last blocks are thrown away. In hashes a second of the hash before the fork.
+		const uint64_t LEAST_HASHRATE                                = 1000;
+		const uint64_t LONE_NODE_PATIENCE                            = 5 * 60; // seconds
+		const uint32_t LONE_NODE_ROLLBACK                            = 100;
+
 		const uint64_t CRYPTONOTE_NUMBER_OF_PERIODS_TO_FORGET_TX_DELETED_FROM_POOL = 7;  // CRYPTONOTE_NUMBER_OF_PERIODS_TO_FORGET_TX_DELETED_FROM_POOL * CRYPTONOTE_MEMPOOL_TX_LIVETIME = time to forget tx
 
 		const std::size_t   FUSION_TX_MAX_SIZE                            = CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE * 30 / 100;

@@ -333,6 +333,16 @@ void miner::merge_hr(){
   }
   // --------------------------------
 
+  std::optional<std::pair<AccountPublicAddress, uint32_t>> miner::task()
+  {
+    std::lock_guard<std::mutex> lk(m_threads_lock);
+    if (!is_mining() && !m_do_mining) {
+      return std::nullopt;
+    }
+    return std::make_pair(m_mine_address, static_cast<uint32_t>(m_threads_total));
+  }
+  // --------------------------------
+
   void miner::on_synchronized()
   {
     if(m_do_mining) {

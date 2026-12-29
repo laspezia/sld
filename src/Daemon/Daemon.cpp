@@ -21,6 +21,7 @@
 #include "CryptoNoteCore/CoreConfig.h"
 #include "CryptoNoteCore/CryptoNoteTools.h"
 #include "CryptoNoteCore/Currency.h"
+#include "CryptoNoteCore/Miner.h"
 #include "CryptoNoteCore/MinerConfig.h"
 #include "CryptoNoteProtocol/CryptoNoteProtocolHandler.h"
 #include "P2p/NetNode.h"
@@ -34,6 +35,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 
 #if defined(WIN32)
 #include <crtdbg.h>
@@ -54,6 +56,8 @@ namespace
   const command_line::arg_descriptor<std::string> arg_log_file    = {"log-file", "", ""};
   const command_line::arg_descriptor<int>         arg_log_level   = {"log-level", "", 2}; // info level
   const command_line::arg_descriptor<bool>        arg_console     = {"no-console", "Disable daemon console commands"};
+  const command_line::arg_descriptor<bool>        arg_below_minimum = {"below-minimum", "Mine without other nodes too, and do not throw away the last blocks when there are "
+    "no other nodes and the network has less than 1 KH/s, or 4 KH/s after the fork. For the one who starts a network or keeps the last node of it", false};
   const command_line::arg_descriptor<bool>        arg_testnet_on  = {"testnet", "Used to deploy test nets. Checkpoints and hardcoded seeds are ignored, "
     "network id is changed. Use it with --data-dir flag. The wallet must be launched with --testnet flag.", false};
 }
@@ -132,6 +136,10 @@ const char SETTINGS_TEMPLATE[] = R"(# Settings of the Soldo daemon. Remove the #
 # Work without the console, for a service
 #no-console = true
 
+# Without other nodes this one does not mine: nobody would take the blocks. If it has been alone for five minutes and the network has less
+# than 1 KH/s (4 KH/s after the fork), the last 100 blocks are thrown away as a branch of its own, and it starts anew. This forbids both
+#below-minimum = true
+
 # Mine to this address
 #start-mining = L...
 #mining-threads = 1
@@ -187,6 +195,7 @@ bool readOptions(int argc, char* argv[], po::variables_map& vm, std::string& set
   command_line::add_arg(desc_cmd_sett, arg_log_level);
   command_line::add_arg(desc_cmd_sett, arg_console);
   command_line::add_arg(desc_cmd_sett, arg_testnet_on);
+  command_line::add_arg(desc_cmd_sett, arg_below_minimum);
 
   RpcServerConfig::initOptions(desc_cmd_sett);
   CoreConfig::initOptions(desc_cmd_sett);
@@ -245,7 +254,40 @@ DaemonPlaces findDaemonPlaces(int argc, char* argv[]) {
   return {command_line::get_arg(vm, command_line::arg_data_dir), !vm[command_line::arg_data_dir.name].defaulted(), findLogFile(vm, argv[0], true)};
 }
 //----------------------------------------------------------------------------------------------------------------------
-int runDaemon(int argc, char* argv[], const DaemonHost& host)
+// Whoever wants to stop the node does it through this: the node may be starting anew just then, and there is nothing to stop.
+struct StopSwitch {
+  void use() {
+    const std::lock_guard lock(mutex);
+    isUsed = true;
+    if (stop) {
+      stop();
+    }
+  }
+  void connect(std::function<void()> how) {
+    const std::lock_guard lock(mutex);
+    stop = std::move(how);
+    if (isUsed && stop) {
+      stop();
+    }
+  }
+  bool wasUsed() {
+    const std::lock_guard lock(mutex);
+    return isUsed;
+  }
+
+  std::mutex mutex;
+  std::function<void()> stop;
+  bool isUsed = false;
+};
+// What goes from one run to the next
+struct NextRun {
+  bool isWanted = false;
+  bool isFirst = true;
+  std::string miningAddress;
+  uint32_t miningThreads = 0;
+};
+//----------------------------------------------------------------------------------------------------------------------
+int runOnce(int argc, char* argv[], const DaemonHost& host, StopSwitch& stopSwitch, NextRun& nextRun)
 {
 #ifdef WIN32
 	_CrtSetDbgFlag ( _CRTDBG_ALLOC_MEM_DF | _CRTDBG_LEAK_CHECK_DF );
@@ -328,6 +370,10 @@ int runDaemon(int argc, char* argv[], const DaemonHost& host)
     netNodeConfig.setTestnet(testnet_mode);
     MinerConfig minerConfig;
     minerConfig.init(vm);
+    if (!nextRun.miningAddress.empty()) {
+      minerConfig.startMining = nextRun.miningAddress;
+      minerConfig.miningThreads = nextRun.miningThreads;
+    }
     RpcServerConfig rpcConfig;
     rpcConfig.init(vm);
 
@@ -370,7 +416,7 @@ int runDaemon(int argc, char* argv[], const DaemonHost& host)
       return 1;
     }
     logger(INFO) << "Core initialized OK";
-    if (const uint32_t blocks = command_line::get_arg(vm, arg_rollback)) {
+    if (const uint32_t blocks = nextRun.isFirst ? command_line::get_arg(vm, arg_rollback) : 0) {
       ccore.rollback(blocks);
     }
 
@@ -385,13 +431,35 @@ int runDaemon(int argc, char* argv[], const DaemonHost& host)
 	rpcServer.set_public_node(rpcConfig.is_public_node);
     logger(INFO) << "Core rpc server started ok";
 
-    if (!host.isService) {
-      Tools::SignalHandler::install([&dch, &p2psrv] {
+    uint32_t dropped = 0;
+    if (!testnet_mode && !command_line::get_arg(vm, arg_below_minimum)) {
+      LoneNodeRules rules;
+      rules.folder = coreConfig.configFolder;
+      rules.droppable = [&ccore] { return ccore.blocksAboveCheckpoints(); };
+      rules.leave = [&](uint32_t count) {
+        logger(WARNING, BRIGHT_YELLOW) << "No other nodes for " << parameters::LONE_NODE_PATIENCE / 60 << " minutes, and the network has less than "
+          << currency.leastHashrateAt(ccore.get_current_blockchain_height()) << " hashes a second. This looks like a branch of our own: the last " << count
+          << " blocks are thrown away, and the node starts anew. --below-minimum forbids this";
+        dropped = count;
         p2psrv.sendStopSignal();
-        dch.stop_handling();
-      });
+      };
+      cprotocol.watchLoneliness(std::move(rules));
     }
-    host.onRunning([&p2psrv] { p2psrv.sendStopSignal(); });
+
+    struct Disconnect {
+      StopSwitch& from;
+      ~Disconnect() { from.connect(nullptr); }
+    } disconnect{stopSwitch};
+    stopSwitch.connect([&dch, &p2psrv] {
+      p2psrv.sendStopSignal();
+      dch.stop_handling();
+    });
+    if (nextRun.isFirst) {
+      if (!host.isService) {
+        Tools::SignalHandler::install([&stopSwitch] { stopSwitch.use(); });
+      }
+      host.onRunning([&stopSwitch] { stopSwitch.use(); });
+    }
 
     logger(INFO) << "Starting p2p net loop...";
     p2psrv.run();
@@ -401,6 +469,16 @@ int runDaemon(int argc, char* argv[], const DaemonHost& host)
     //stop components
     logger(INFO) << "Stopping core rpc server...";
     rpcServer.stop();
+
+    nextRun = NextRun();
+    if (dropped != 0 && !stopSwitch.wasUsed()) {
+      nextRun.isWanted = true;
+      if (const auto task = ccore.get_miner().task()) {
+        nextRun.miningAddress = currency.accountAddressAsString(task->first);
+        nextRun.miningThreads = task->second;
+      }
+      ccore.rollback(dropped);
+    }
 
     logger(INFO) << "Deinitializing core...";
     ccore.deinit();
@@ -417,8 +495,23 @@ int runDaemon(int argc, char* argv[], const DaemonHost& host)
     return 1;
   }
 
-  logger(INFO) << "Node stopped.";
+  logger(INFO) << (nextRun.isWanted ? "Starting anew." : "Node stopped.");
   return 0;
+}
+//----------------------------------------------------------------------------------------------------------------------
+int runDaemon(int argc, char* argv[], const DaemonHost& host) {
+  // The handler of Ctrl+C may be called even after this function
+  static StopSwitch stopSwitch;
+  NextRun nextRun;
+  for (;;) {
+    const int code = runOnce(argc, argv, host, stopSwitch, nextRun);
+    if (code != 0 || !nextRun.isWanted || stopSwitch.wasUsed()) {
+      return code;
+    }
+    nextRun.isWanted = false;
+    nextRun.isFirst = false;
+    std::cin.clear();
+  }
 }
 
 bool command_line_preprocessor(const Common::ProgramOptions::variables_map &vm, LoggerRef &logger) {

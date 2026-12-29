@@ -8,6 +8,7 @@
 #include <atomic>
 #include <list>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 #include "CryptoNoteCore/CryptoNoteBasic.h"
@@ -37,6 +38,8 @@ namespace CryptoNote {
     bool is_mining();
     bool on_idle();
     void on_synchronized();
+    // For whom and in how many threads. Nothing if it does not mine
+    std::optional<std::pair<AccountPublicAddress, uint32_t>> task();
     //synchronous analog (for fast calls)
     static bool find_nonce_for_given_block(Crypto::cn_context &context, Block& bl, const difficulty_type& diffic);
     void pause();

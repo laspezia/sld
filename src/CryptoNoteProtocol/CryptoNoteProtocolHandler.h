@@ -16,6 +16,7 @@
 #include "CryptoNoteProtocol/CryptoNoteProtocolHandlerCommon.h"
 #include "CryptoNoteProtocol/ICryptoNoteProtocolObserver.h"
 #include "CryptoNoteProtocol/ICryptoNoteProtocolQuery.h"
+#include "CryptoNoteProtocol/LoneNode.h"
 
 #include "P2p/P2pProtocolDefinitions.h"
 #include "P2p/NetNodeCommon.h"
@@ -51,6 +52,10 @@ namespace CryptoNote
     void stop();
     bool start_sync(CryptoNoteConnectionContext& context);
     bool on_idle();
+    // Without it the node does not mind being alone: a test chain, or the one who runs it wants that
+    void watchLoneliness(LoneNodeRules rules);
+    // Nobody would take a block that is found now
+    bool isAlone() const { return m_loneNode.has_value() && (m_peersCount == 0 || !m_synchronized); }
     void onConnectionOpened(CryptoNoteConnectionContext& context);
     void onConnectionClosed(CryptoNoteConnectionContext& context);
     bool get_payload_sync_data(CORE_SYNC_DATA& hshd) const;
@@ -103,6 +108,8 @@ namespace CryptoNote
     uint32_t m_observedHeight;
 
     std::atomic<size_t> m_peersCount;
+    std::optional<LoneNode> m_loneNode;
+    bool m_isMiningHeld = false;
     Tools::ObserverManager<ICryptoNoteProtocolObserver> m_observerManager;
   };
 }

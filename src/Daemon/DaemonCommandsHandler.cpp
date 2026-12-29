@@ -391,7 +391,9 @@ bool DaemonCommandsHandler::start_mining(const std::vector<std::string> &args) {
     threads_count = (ok && 0 < threads_count) ? threads_count : 1;
   }
 
-  m_core.get_miner().start(adr, threads_count);
+  if (m_core.get_miner().start(adr, threads_count) && m_srv.get_payload_object().isAlone()) {
+    std::cout << "There are no other nodes yet. It will mine as soon as there is one and the chain has been caught up." << std::endl;
+  }
   return true;
 }
 // --------------------------------

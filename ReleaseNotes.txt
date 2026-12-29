@@ -1,4 +1,13 @@
 Fluorine version:
+ Build #784
+  - daemon: it does not mine without other nodes. It used to begin before it had found anybody, or to go on after everybody had gone, and made
+    a dead branch of its own. Mining starts by itself when there is a neighbour and the chain has been caught up. getblocktemplate gives an
+    error meanwhile;
+  - daemon: if there are no other nodes for 5 minutes and the network has less than 1 KH/s (4 KH/s after the fork, this is the same machines
+    with Argon2), the last 100 blocks are thrown away and the node starts anew. It does so once, until there are neighbours or new blocks, and
+    does not touch what is under the checkpoints;
+  - daemon: --below-minimum forbids both, it is for the one who starts a network or keeps its last node;
+  - sldm: it waits for the node and does not end when the node is away, starts anew or has no neighbours;
  Build #783
   - IMPORTANT, daemon: a wallet made from keys (sldp and sldwhd, address from a key) saw only the last block of the chain, and later missed the
     payments that came while it was closed. It was so in build 782 only. The money is safe, it was only not seen. Update the daemon; if such an

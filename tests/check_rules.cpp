@@ -81,6 +81,7 @@ TEST("the fork changes everything at one height") {
   CHECK(!live.forkedAt(FORK - 1) && live.forkedAt(FORK));
   CHECK(live.difficultyTargetAt(FORK - 1) == 20 && live.difficultyTargetAt(FORK) == 120);
   CHECK(live.minedMoneyUnlockWindowAt(FORK - 1) == 18 && live.minedMoneyUnlockWindowAt(FORK) == 12);
+  CHECK(live.leastHashrateAt(FORK - 1) == 1000 && live.leastHashrateAt(FORK) == 4000);
 
   // As many coins in the same time, whatever the lottery gives
   constexpr uint64_t COINS = UINT64_C(280000000000000);

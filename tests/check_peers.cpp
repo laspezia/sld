@@ -429,6 +429,83 @@ TEST("home addresses are told and believed only at home") {
   CHECK(peers.gray().front().last_seen == now);
 }
 
+TEST("a node mines only when there is somebody to show the blocks to") {
+  const AccountPublicAddress miner{generateKeyPair().publicKey, generateKeyPair().publicKey};
+  Node a(45711);
+  uint32_t left = 0;
+  a.protocol.watchLoneliness({a.folder, [] { return 0u; }, [&](uint32_t count) { left = count; }});
+  CHECK(soon([&] { return a.protocol.isAlone(); }));
+  System::Timer(*dispatcher).sleep(1500ms);
+  CHECK(a.core.get_miner().start(miner, 1));
+  System::Timer(*dispatcher).sleep(2s);
+  CHECK(a.height() == 1);
+  {
+    Node b(45712, {{V4, 45711}});
+    CHECK(soon([&] { return a.height() > 2 && b.height() > 1; }));
+    CHECK(!a.protocol.isAlone());
+  }
+  // The neighbour has gone
+  CHECK(soon([&] { return a.protocol.isAlone(); }));
+  System::Timer(*dispatcher).sleep(1500ms);
+  const uint32_t height = a.height();
+  System::Timer(*dispatcher).sleep(2s);
+  CHECK(a.height() == height && left == 0);
+  a.core.get_miner().stop();
+}
+
+TEST("a lonely node throws its branch away once and waits") {
+  const std::filesystem::path folder = std::filesystem::temp_directory_path() / "soldo-check-alone";
+  std::filesystem::remove_all(folder);
+  std::filesystem::create_directories(folder);
+  uint32_t droppable = 5000;
+  std::vector<uint32_t> left;
+  const auto make = [&] { return LoneNode({folder, [&] { return droppable; }, [&](uint32_t count) { left.push_back(count); }, 300s}); };
+  const LoneNode::Clock::time_point start{};
+  {
+    LoneNode node = make();
+    node.look(0, 1000, 999, 1000, start);
+    node.look(0, 1000, 999, 1000, start + 299s);
+    CHECK(left.empty());
+    // A neighbour comes for a moment: the time is counted anew
+    node.look(1, 1000, 999, 1000, start + 299s);
+    node.look(0, 1000, 999, 1000, start + 301s);
+    node.look(0, 1000, 999, 1000, start + 600s);
+    CHECK(left.empty());
+    // Enough power behind the chain: it is not ours alone
+    node.look(0, 1000, 1000, 1000, start + 5000s);
+    CHECK(left.empty());
+    node.look(0, 1000, 999, 1000, start + 5001s);
+    node.look(0, 1000, 999, 1000, start + 5002s);
+    CHECK(left == std::vector<uint32_t>{100});
+  }
+  // After the new start there are 900 blocks. Still alone: nothing more is thrown away
+  {
+    LoneNode node = make();
+    node.look(0, 900, 10, 1000, start);
+    node.look(0, 900, 10, 1000, start + 9000s);
+    CHECK(left.size() == 1);
+    // unless it has grown again
+    node.look(0, 901, 10, 1000, start + 9001s);
+    CHECK(left.size() == 2);
+  }
+  // There have been neighbours, so the next time counts from the beginning
+  {
+    LoneNode node = make();
+    node.look(2, 700, 0, 1000, start);
+    node.look(0, 700, 10, 1000, start + 1s);
+    droppable = 30;
+    node.look(0, 700, 10, 1000, start + 400s);
+    CHECK(left.size() == 3 && left.back() == 30);
+  }
+  // What is under a checkpoint stays
+  LoneNode node = make();
+  droppable = 0;
+  node.look(0, 5000, 10, 1000, start);
+  node.look(0, 5000, 10, 1000, start + 400s);
+  CHECK(left.size() == 3);
+  std::filesystem::remove_all(folder);
+}
+
 TEST("the list of nodes is saved, and the old file is read") {
   PeerlistManager peers;
   peers.addWhite({{*IpAddress::parse("1.2.3.4"), 33711}, 5, 100});

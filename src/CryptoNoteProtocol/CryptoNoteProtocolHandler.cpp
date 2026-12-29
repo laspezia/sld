@@ -595,7 +595,24 @@ int CryptoNoteProtocolHandler::processObjects(CryptoNoteConnectionContext& conte
 	return 0;
 }
 // --------------------------------
+void CryptoNoteProtocolHandler::watchLoneliness(LoneNodeRules rules) {
+  m_loneNode.emplace(std::move(rules));
+}
+// --------------------------------
 bool CryptoNoteProtocolHandler::on_idle() {
+  if (m_loneNode) {
+    if (isAlone() != m_isMiningHeld) {
+      m_isMiningHeld = !m_isMiningHeld;
+      if (m_isMiningHeld) {
+        m_core.pause_mining();
+      } else {
+        m_core.update_block_template_and_resume_mining();
+      }
+    }
+    const uint32_t next = get_current_blockchain_height() + 1;
+    const uint64_t hashrate = m_peersCount != 0 ? 0 : m_core.getNextBlockDifficulty() / m_currency.difficultyTargetAt(next);
+    m_loneNode->look(m_peersCount, next, hashrate, m_currency.leastHashrateAt(next));
+  }
   return m_core.on_idle();
 }
 // --------------------------------

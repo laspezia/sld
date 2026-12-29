@@ -84,22 +84,9 @@ void MinerManager::start() {
 	m_logger(Logging::INFO) << CryptoNote::CRYPTONOTE_NAME << " miner " << PROJECT_VERSION_LONG;
   m_logger(Logging::DEBUGGING) << "starting";
 
-  BlockMiningParameters params;
-  for (;;) {
-    m_logger(Logging::INFO) << "requesting mining parameters";
-
-    try {
-      params = requestMiningParameters(m_dispatcher, m_config.daemonHost, m_config.daemonPort, m_config.miningAddress);
-    } catch (ConnectException& e) {
-      m_logger(Logging::WARNING) << "Couldn't connect to daemon: " << e.what();
-      System::Timer timer(m_dispatcher);
-      timer.sleep(std::chrono::seconds(m_config.scanPeriod));
-      continue;
-    }
-
-    adjustBlockTemplate(params.blockTemplate);
-    break;
-  }
+  m_logger(Logging::INFO) << "requesting mining parameters";
+  BlockMiningParameters params = waitForMiningParameters();
+  adjustBlockTemplate(params.blockTemplate);
 
   startBlockchainMonitoring();
   startMining(params);
@@ -128,7 +115,7 @@ void MinerManager::eventLoop() {
           }
         }
 
-        BlockMiningParameters params = requestMiningParameters(m_dispatcher, m_config.daemonHost, m_config.daemonPort, m_config.miningAddress);
+        BlockMiningParameters params = waitForMiningParameters();
         adjustBlockTemplate(params.blockTemplate);
 
         startBlockchainMonitoring();
@@ -140,7 +127,7 @@ void MinerManager::eventLoop() {
         m_logger(Logging::DEBUGGING) << "got BLOCKCHAIN_UPDATED event";
         stopMining();
         stopBlockchainMonitoring();
-        BlockMiningParameters params = requestMiningParameters(m_dispatcher, m_config.daemonHost, m_config.daemonPort, m_config.miningAddress);
+        BlockMiningParameters params = waitForMiningParameters();
         adjustBlockTemplate(params.blockTemplate);
 
         startBlockchainMonitoring();
@@ -195,7 +182,9 @@ void MinerManager::startBlockchainMonitoring() {
       pushEvent(BlockchainUpdatedEvent());
     } catch (System::InterruptedException&) {
     } catch (std::exception& e) {
-      m_logger(Logging::ERROR) << "BlockchainMonitor context unexpectedly finished: " << e.what();
+      m_logger(Logging::WARNING) << "The node does not answer: " << e.what();
+      // It may have another top when it is back. To go on with the old block would be work for nothing
+      pushEvent(BlockchainUpdatedEvent());
     }
   });
 }
@@ -228,6 +217,24 @@ bool MinerManager::submitBlock(const Block& minedBlock, const std::string& daemo
 		
 		return false;
 	}
+}
+// --------------------------------///////////////////
+// The node may be off, catching up or without neighbours. It gets better, the miner should not have to be started again for that
+BlockMiningParameters MinerManager::waitForMiningParameters() {
+  std::string said;
+  for (;;) {
+    try {
+      return requestMiningParameters(m_dispatcher, m_config.daemonHost, m_config.daemonPort, m_config.miningAddress);
+    } catch (const System::InterruptedException&) {
+      throw;
+    } catch (const std::exception& e) {
+      if (said != e.what()) {
+        said = e.what();
+        std::cout << "Waiting for the node: " << said << std::endl;
+      }
+      System::Timer(m_dispatcher).sleep(std::chrono::seconds(m_config.scanPeriod));
+    }
+  }
 }
 // --------------------------------/////////////////////
 BlockMiningParameters MinerManager::requestMiningParameters(System::Dispatcher& dispatcher, const std::string& daemonHost, uint16_t daemonPort, const std::string& miningAddress) {

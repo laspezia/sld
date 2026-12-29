@@ -113,6 +113,13 @@ void Blockchain::followCheckpoints() {
   }
 }
 
+uint32_t Blockchain::blocksAboveCheckpoints() {
+  const Lock lock(m_blockchain_lock);
+  const uint32_t top = static_cast<uint32_t>(m_blocks.size()) - 1;
+  const auto next = m_checkpoints.points().upper_bound(top);
+  return top - (next == m_checkpoints.points().begin() ? 0 : std::prev(next)->first);
+}
+
 std::map<uint32_t, Crypto::Hash> Blockchain::makeCheckpoints() {
   const Lock lock(m_blockchain_lock);
   std::map<uint32_t, Crypto::Hash> points = m_checkpoints.points();

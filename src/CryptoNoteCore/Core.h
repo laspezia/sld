@@ -54,6 +54,8 @@ namespace CryptoNote {
      bool init(const CoreConfig& config, const MinerConfig& minerConfig, bool load_existing);
      // Takes so many last blocks off the chain, they will come from the network again. Returns the new number of blocks
      uint32_t rollback(uint32_t count);
+     // So many last blocks are not under the checkpoints
+     uint32_t blocksAboveCheckpoints() { return m_blockchain.blocksAboveCheckpoints(); }
      bool deinit();
 
      // ICore
@@ -142,7 +144,7 @@ namespace CryptoNote {
      virtual void getPoolChanges(const std::vector<Crypto::Hash>& knownTxsIds, std::vector<Transaction>& addedTxs,
                                  std::vector<Crypto::Hash>& deletedTxsIds) override;
 
-     uint64_t getNextBlockDifficulty();
+     uint64_t getNextBlockDifficulty() override;
      uint64_t getTotalGeneratedAmount();
 //     uint64_t fullDepositAmount() const;
 //     uint64_t fullDepositInterest() const;
