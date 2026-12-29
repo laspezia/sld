@@ -23,6 +23,9 @@ foreach(tool ar ranlib)
   set(CMAKE_${variable} "${wrapper}" CACHE FILEPATH "" FORCE)
 endforeach()
 
+# Names of functions make a program five times bigger. For them there is -DCMAKE_BUILD_TYPE=RelWithDebInfo
+set(CMAKE_EXE_LINKER_FLAGS_RELEASE_INIT "-s")
+
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)

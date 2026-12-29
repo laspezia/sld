@@ -29,11 +29,13 @@ if(MSVC)
   add_compile_options(/bigobj /MP /W3 /utf-8 /wd4996 /wd4345)
   # The symbols lie next to the programs: without them a crash says nothing.
   add_compile_options(/Z7)
-  add_link_options(/DEBUG /OPT:REF /OPT:ICF)
+  add_link_options(/DEBUG /OPT:REF /OPT:ICF /PDBALTPATH:%_PDB%)
   # Deep recursion in the old wallet code needs more than the default 1 MB.
   add_link_options(/STACK:10485760)
 else()
   add_compile_options(-Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -maes -msse4.1)
+  # What is given to people should not tell where it was built
+  add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}/=")
   if(SOLDO_ARCH)
     add_compile_options(-march=${SOLDO_ARCH})
   endif()

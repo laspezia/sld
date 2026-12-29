@@ -108,7 +108,7 @@ const char SETTINGS_TEMPLATE[] = R"(# Settings of the Soldo daemon. Remove the #
 # The same names work in the command line with two dashes in front, and there they are stronger.
 
 # Where the chain is
-#data-dir = T:\BC\SLD
+#data-dir = D:\Soldo
 
 # Nodes to connect to, a line for each: address or name with the port, [address]:port for IPv6
 #add-peer = node.example:33711
