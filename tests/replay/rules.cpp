@@ -42,6 +42,7 @@ struct SpentImage {
 };
 
 uint8_t expectedVersion(uint32_t height) {
+  if (height >= parameters::ARGON2_HEIGHT) return BLOCK_MAJOR_VERSION_5;
   if (height > Z_FORK_BLOCK_3) return BLOCK_MAJOR_VERSION_4;
   if (height > Z_FORK_BLOCK_2) return BLOCK_MAJOR_VERSION_3;
   if (height > Z_FORK_BLOCK_1) return BLOCK_MAJOR_VERSION_2;

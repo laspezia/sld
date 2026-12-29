@@ -1801,7 +1801,7 @@ bool simple_wallet::transfer(const std::vector<std::string> &args) {
 
     CryptoNote::WalletLegacyTransaction txInfo;
     m_wallet->getTransaction(tx, txInfo);
-    success_msg_writer(true) << "Money successfully sent, transaction " << Common::podToHex(txInfo.hash);
+    success_msg_writer(true) << "Money successfully sent, transaction " << Common::podToHex(txInfo.hash) << ", fee " << m_currency.formatAmount(txInfo.fee);
 
     try {
       CryptoNote::WalletHelper::storeWallet_7111WL(*m_wallet, m_wallet_file, !m_nocache);

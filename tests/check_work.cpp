@@ -151,6 +151,13 @@ TEST("the work of one kind is not enough for a block of the other") {
   }
 }
 
+TEST("the live net goes over at the height that has been named") {
+  const Currency live = CurrencyBuilder(check::log()).currency();
+  CHECK(!live.argon2At(parameters::ARGON2_HEIGHT - 1) && live.argon2At(parameters::ARGON2_HEIGHT));
+  // All that is known to be good stays before it
+  CHECK(parameters::ARGON2_HEIGHT > std::ranges::max(CHECKPOINTS, {}, &CheckpointData::height).height);
+}
+
 TEST("the difficulty goes on from its place in the new hashes") {
   const Currency before = CurrencyBuilder(check::log()).testnet(true).argon2Height(0xFFFFFFFF).currency();
   const auto converted = [](difficulty_type work) { return work * parameters::ARGON2_SPEEDUP_NUMERATOR / parameters::ARGON2_SPEEDUP_DENOMINATOR; };

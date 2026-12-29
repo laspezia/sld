@@ -87,9 +87,10 @@ namespace CryptoNote
 		// after the whole chain has been checked and the nodes have been updated.
 		const uint32_t STRICT_RULES_HEIGHT                           = 0xFFFFFFFF;
 
-		// From this block on the proof of work is Argon2d, the version of a block is 5. Old nodes and miners stop there, so the height is
-		// set only after everybody has been told. A test chain goes over by itself to try it.
-		const uint32_t ARGON2_HEIGHT                                 = 0xFFFFFFFF;
+		// From this block on the proof of work is Argon2d, the version of a block is 5. Old nodes and miners stop there, so
+		// everybody has to be told in time. The height is preliminary, it falls on the end of May 2027: it must be settled before a
+		// build is given to anybody, or the nodes part. A test chain goes over by itself to try it.
+		const uint32_t ARGON2_HEIGHT                                 = 15000000;
 		const uint32_t ARGON2_HEIGHT_TESTNET                         = 100;
 		// In the tests of 2019 up to 512 KB the one with more cores got more, with 1024 KB a strong server had little over a plain
 		// machine: its threads did not fit into the caches any more. The caches have grown since then.

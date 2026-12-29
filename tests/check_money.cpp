@@ -282,21 +282,27 @@ TEST("wallets send and receive") {
   const uint64_t all = part.amount * PARTS + node.received(aliceKeys, 2, 3);
   CHECK(wait([&] { return alice.actualBalance() + alice.pendingBalance() == all && alice.actualBalance() == part.amount * PARTS; }));
 
-  const uint64_t fee = 10000000;
-  const uint64_t amount = alice.actualBalance() / 2;
+  const uint64_t asked = 10000000;
+  constexpr uint64_t SMALL = 1234;
+  const uint64_t amount = alice.actualBalance() / 2 + SMALL;
+  // The change ends with less than a coin may be, that goes to the miner, and the wallet has to say so
+  const uint64_t fee = asked + parameters::DEFAULT_DUST_THRESHOLD - SMALL;
   WalletLegacyTransfer transfer{bob.getAddress(), static_cast<int64_t>(amount)};
-  const TransactionId id = alice.sendTransaction(transfer, fee, "", 2);
+  const TransactionId id = alice.sendTransaction(transfer, asked, "", 2);
   CHECK(id != WALLET_LEGACY_INVALID_TRANSACTION_ID);
   CHECK(wait([&] { return node.pool() == 1; }));
   CHECK(wait([&] { return bob.pendingBalance() == amount; }));
 
-  node.mine(bobKeys.address, UNLOCK + 1);
-  const uint64_t mined = node.received(bobKeys) - amount;
   const auto sent = [&] {
     WalletLegacyTransaction info;
     alice.getTransaction(id, info);
     return std::make_pair(info.totalAmount, info.fee);
   };
+  CHECK(sent() == std::make_pair(-static_cast<int64_t>(amount + fee), fee));
+  CHECK(alice.actualBalance() + alice.pendingBalance() == all - amount - fee);
+
+  node.mine(bobKeys.address, UNLOCK + 1);
+  const uint64_t mined = node.received(bobKeys) - amount;
   CHECK(wait([&] { return sent() == std::make_pair(-static_cast<int64_t>(amount + fee), fee); }));
   CHECK(wait([&] { return bob.actualBalance() + bob.pendingBalance() == amount + mined; }));
   CHECK(wait([&] { return alice.actualBalance() + alice.pendingBalance() == all - amount - fee; }));

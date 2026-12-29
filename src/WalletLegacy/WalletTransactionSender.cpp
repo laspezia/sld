@@ -333,7 +333,10 @@ std::unique_ptr<WalletRequest> WalletTransactionSender::doSendTransaction(std::s
     createChangeDestinations(m_keys.address, totalAmount, context->foundMoney, changeDts);
 
     std::vector<TransactionDestinationEntry> splittedDests;
-    splitDestinations(transaction.firstTransferId, transaction.transferCount, changeDts, context->dustPolicy, splittedDests);
+    const uint64_t toMiner = splitDestinations(transaction.firstTransferId, transaction.transferCount, changeDts, context->dustPolicy, splittedDests);
+    transaction.fee += toMiner;
+    transaction.totalAmount -= static_cast<int64_t>(toMiner);
+    totalAmount += toMiner;
 
     Transaction tx;
     constructTx(m_keys, sources, splittedDests, transaction.extra, transaction.unlockTime, m_upperTransactionSizeLimit, tx, context->messages, context->ttl);
@@ -507,7 +510,7 @@ void WalletTransactionSender::relayDepositTransactionCallback(std::shared_ptr<Se
   events.push_back(std::unique_ptr<WalletDepositsUpdatedEvent>(new WalletDepositsUpdatedEvent(std::move(deposits))));
 }
 
-void WalletTransactionSender::splitDestinations(TransferId firstTransferId, size_t transfersCount, const TransactionDestinationEntry& changeDts,
+uint64_t WalletTransactionSender::splitDestinations(TransferId firstTransferId, size_t transfersCount, const TransactionDestinationEntry& changeDts,
   const TxDustPolicy& dustPolicy, std::vector<TransactionDestinationEntry>& splittedDests) {
   uint64_t dust = 0;
 
@@ -516,7 +519,9 @@ void WalletTransactionSender::splitDestinations(TransferId firstTransferId, size
   throwIf(dustPolicy.dustThreshold < dust, error::INTERNAL_WALLET_ERROR);
   if (0 != dust && !dustPolicy.addToFee) {
     splittedDests.push_back(TransactionDestinationEntry(dust, dustPolicy.addrForDust));
+    return 0;
   }
+  return dust;
 }
 
 
