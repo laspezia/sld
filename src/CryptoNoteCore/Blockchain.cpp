@@ -25,6 +25,10 @@ constexpr size_t IMPORT_MAX_BLOCK = 256 * 1024 * 1024;
 // After a deeper roll back the pool would be flooded, and the payments are coming again from the network anyway.
 constexpr uint32_t ROLLBACK_KEEPS_PAYMENTS = 1000;
 
+// New checkpoints are made at every such height, and only where nothing can change any more
+constexpr uint32_t CHECKPOINT_STEP = 5000;
+constexpr uint32_t CHECKPOINT_DEPTH = 1000;
+
 uint64_t milliseconds(std::chrono::steady_clock::duration duration) {
   return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(duration).count());
 }
@@ -70,6 +74,7 @@ bool Blockchain::init(const std::string& folder, bool loadExisting) {
       "Probably you set --testnet flag with data dir with non-test blockchain or another network.";
     return false;
   }
+  followCheckpoints();
 
   updateBlockSizeLimit();
   const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
@@ -88,6 +93,34 @@ bool Blockchain::deinit() {
     return false;
   }
   return true;
+}
+
+// The chain has been taken by the word of other nodes. A checkpoint that came later may show that they have led us to a wrong branch, and
+// blocks that lie deep are never replaced by themselves.
+void Blockchain::followCheckpoints() {
+  uint32_t good = 0;
+  for (const auto& [height, hash] : m_checkpoints.points()) {
+    if (height >= m_blocks.size()) {
+      return;
+    }
+    if (m_store->blockHash(height) != hash) {
+      logger(WARNING, BRIGHT_YELLOW) << "The block " << height << " is not the one from the checkpoints: the chain is taken off down to " << good
+        << " and will come from the network again";
+      rollbackBlockchainTo(good);
+      return;
+    }
+    good = height;
+  }
+}
+
+std::map<uint32_t, Crypto::Hash> Blockchain::makeCheckpoints() {
+  const Lock lock(m_blockchain_lock);
+  std::map<uint32_t, Crypto::Hash> points = m_checkpoints.points();
+  const uint32_t last = points.empty() ? 0 : points.rbegin()->first;
+  for (uint64_t height = (last / CHECKPOINT_STEP + 1) * uint64_t(CHECKPOINT_STEP); height + CHECKPOINT_DEPTH < m_blocks.size(); height += CHECKPOINT_STEP) {
+    points.emplace(static_cast<uint32_t>(height), m_store->blockHash(static_cast<uint32_t>(height)));
+  }
+  return points;
 }
 
 // The blocks of an old daemon, or of this one after the folder "index" has been deleted: they are in the file, only the index has

@@ -113,6 +113,7 @@ namespace CryptoNote {
 
      void set_cryptonote_protocol(i_cryptonote_protocol* pprotocol);
      void set_checkpoints(Checkpoints&& chk_pts);
+     std::map<uint32_t, Crypto::Hash> makeCheckpoints() { return m_blockchain.makeCheckpoints(); }
 //$$$$
 	const Currency& getCurrency() const;
 //$$$$

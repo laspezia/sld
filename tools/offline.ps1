@@ -2,7 +2,7 @@
 # It never touches the real network: --testnet (another network id, no seeds), 127.0.0.1 only, no UPnP on loopback.
 param(
 	[string]$Exe = "$(if ($env:SOLDO_BUILD) { $env:SOLDO_BUILD } elseif (Test-Path 'T:\BC\soldo-build\main') { 'T:\BC\soldo-build\main' } else { "$PSScriptRoot\..\~build" })\src\Release\sldd.exe",
-	[int]$Blocks = 6,
+	[int]$Blocks = 5, # the difficulty of a new chain may grow twenty times with every block, the sixth took minutes
 	[int]$Port = 43711,
 	[int]$TimeoutSec = 300
 )

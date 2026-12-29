@@ -2,6 +2,7 @@
 #include "check.h"
 
 #include <limits>
+#include <sstream>
 
 #include "CryptoNoteCore/Checkpoints.h"
 #include "CryptoNoteCore/CryptoNoteFormatUtils.h"
@@ -77,6 +78,40 @@ TEST("a ring may not name the same output twice") {
   CHECK(!hasDuplicateRingMembers(spending({0, 1, 5})));
   CHECK(hasDuplicateRingMembers(spending({0, 0})));
   CHECK(hasDuplicateRingMembers(spending({7, 3, 0, 2})));
+}
+
+TEST("the rule of the most work starts at its height") {
+  const Currency live = CurrencyBuilder(silent).currency();
+  CHECK(!live.mostWorkAt(parameters::MOST_WORK_HEIGHT - 1) && live.mostWorkAt(parameters::MOST_WORK_HEIGHT));
+}
+
+TEST("checkpoints are read from a file, a wrong one is refused") {
+  const std::string a(64, 'a');
+  const std::string b(64, 'b');
+  const auto read = [&](const std::string& text) {
+    Checkpoints points(silent);
+    points.add_checkpoint(100, a);
+    std::istringstream file(text);
+    const size_t added = points.read(file);
+    return std::make_pair(added, points.points().rbegin()->first);
+  };
+  const auto isWrong = [&](const std::string& text) {
+    try {
+      read(text);
+      return false;
+    } catch (const std::runtime_error&) {
+      return true;
+    }
+  };
+  CHECK(read("") == std::make_pair(size_t(0), 100u));
+  CHECK(read("# remark\r\n\r\n  200 " + b + " # and one more\r\n100 " + a + "\n300\t" + a) == std::make_pair(size_t(2), 300u));
+  CHECK(isWrong("100 " + b));
+  CHECK(isWrong("200 " + a + "\n200 " + b));
+  CHECK(isWrong("200"));
+  CHECK(isWrong("200 " + a.substr(1)));
+  CHECK(isWrong("200 " + a + "a"));
+  CHECK(isWrong("200 " + a + " 300 " + b));
+  CHECK(isWrong("-200 " + a) && isWrong("0 " + a) && isWrong("5000000000 " + a) && isWrong("20x " + a) && isWrong(a + " 200"));
 }
 
 TEST("the reorganisation window works on a young chain") {

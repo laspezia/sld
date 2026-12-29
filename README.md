@@ -36,10 +36,21 @@ Commands in the console of the node:
 - `stat`, `connects`, `peers` - the state of the chain and of the network;
 - `rollback 100` - take the last 100 blocks off and get them from the network again. The same as `sldd --rollback 100`;
 - `start_mining <address> <threads>`, `stop_mining`;
+- `checkpoints` - write `checkpoints.txt` from the chain of this node, see below;
 - `exit`.
 
 A node that has been off for a long time has to check a lot of new blocks. It uses half of the processor for that,
 `check-threads` in `sldd.conf` changes it.
+
+### Checkpoints
+
+The program knows the hashes of some blocks: the chain up to the last of them is checked quickly, and nobody can replace it. Newer
+ones can be added without a new program. The owner of a node that is known to be right types `checkpoints` in its console and gives
+the file `checkpoints.txt` to the others. They put it next to `sldd` and start it again.
+
+A node that has got onto a wrong branch goes back to the last right checkpoint by itself and takes the rest from the network again.
+A damaged file, or one that does not agree with the program, stops the node. Take the file only from somebody you trust: a false one
+leads the node to a false chain.
 
 ### If the node finds nobody
 

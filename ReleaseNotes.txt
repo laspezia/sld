@@ -14,6 +14,10 @@ Fluorine version:
   - daemon: RPC with a name and a password, pages of foreign sites are refused;
   - daemon and wallets: signatures are checked 1.6 times faster, a wallet is restored 2.5 times faster;
   - daemon: checkpoints up to block 14 350 000;
+  - daemon: newer checkpoints can be put next to the program as checkpoints.txt, the command "checkpoints" makes the file. A node on a wrong
+    branch returns to the last right checkpoint by itself;
+  - daemon: from block 15 000 000 (preliminary) the branch with more work wins even if it lacks some payment, they go into the next blocks.
+    Before, the nodes could stay on different chains for ever;
   - wallets: half a megabyte instead of 460;
   - wallets and miner: --daemon-address user:password@host:port;
   - payment service: listens on 127.0.0.1 unless told otherwise;

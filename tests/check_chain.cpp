@@ -26,7 +26,13 @@ const std::filesystem::path folder = std::filesystem::temp_directory_path() / "s
 
 class Node {
 public:
-  Node() : currency(CurrencyBuilder(silent).testnet(true).currency()), node(std::make_unique<core>(currency, nullptr, silent)) {
+  explicit Node(const std::map<uint32_t, Crypto::Hash>& known = {}) :
+      currency(CurrencyBuilder(silent).testnet(true).currency()), node(std::make_unique<core>(currency, nullptr, silent)) {
+    Checkpoints checkpoints(silent);
+    for (const auto& [height, hash] : known) {
+      checkpoints.add_checkpoint(height, Common::podToHex(hash));
+    }
+    node->set_checkpoints(std::move(checkpoints));
     CoreConfig coreConfig;
     coreConfig.configFolder = folder.string();
     MinerConfig minerConfig;
@@ -105,6 +111,35 @@ TEST("blocks are taken off and new ones take their place") {
   CHECK(node.node->rollback(100) == 1);
   CHECK(node.node->rollback(0) == 1 && node.node->rollback(1) == 1);
   CHECK(node.mine() && node.height() == 2);
+}
+
+TEST("a checkpoint that comes later leads the node off a wrong branch") {
+  clean();
+  std::map<uint32_t, Crypto::Hash> right;
+  {
+    Node node;
+    for (uint32_t height = 1; height <= 8; ++height) {
+      CHECK(check::mineInThePast(*node.node));
+      right[height] = node.tail();
+    }
+    CHECK(node.node->makeCheckpoints().empty());
+  }
+  {
+    Node node({{2, right[2]}, {5, right[5]}, {100, right[1]}});
+    CHECK(node.started && node.height() == 9 && node.tail() == right[8]);
+    CHECK(node.node->makeCheckpoints().size() == 3);
+  }
+  {
+    Node node({{2, right[2]}, {5, right[5]}, {7, right[1]}});
+    CHECK(node.started && node.height() == 6 && node.tail() == right[5]);
+    CHECK(check::mineInThePast(*node.node) && node.height() == 7);
+    // The next one is not what is expected there
+    CHECK(!check::mineInThePast(*node.node) && node.height() == 7);
+  }
+  {
+    Node node({{1, right[2]}});
+    CHECK(node.started && node.height() == 1 && !check::mineInThePast(*node.node));
+  }
 }
 
 TEST("a crash leaves a whole chain") {

@@ -99,6 +99,7 @@ public:
   bool strictRulesAt(uint32_t height) const { return height >= m_strictRulesHeight; }
   uint32_t argon2Height() const { return m_argon2Height; }
   bool argon2At(uint64_t height) const { return height >= m_argon2Height; }
+  bool mostWorkAt(uint32_t height) const { return height >= m_mostWorkHeight; }
   // reward is what getBlockReward() returned: the fee is already inside
   bool isMinerRewardValid(uint64_t minerReward, uint64_t reward, uint64_t fee, uint32_t height) const;
 
@@ -180,6 +181,7 @@ private:
 
   uint32_t m_strictRulesHeight = parameters::STRICT_RULES_HEIGHT;
   uint32_t m_argon2Height = parameters::ARGON2_HEIGHT;
+  uint32_t m_mostWorkHeight = parameters::MOST_WORK_HEIGHT;
 
   size_t m_maxBlockSizeInitial;
   uint64_t m_maxBlockSizeGrowthSpeedNumerator;
@@ -265,8 +267,9 @@ public:
   CurrencyBuilder& depositMaxTotalRate(uint64_t val) { m_currency.m_depositMaxTotalRate = val; return *this; }
 
   CurrencyBuilder& strictRulesHeight(uint32_t val) { m_currency.m_strictRulesHeight = val; return *this; }
-  // After testnet(), which has a height of its own
+  // After testnet(), which has heights of its own
   CurrencyBuilder& argon2Height(uint32_t val) { m_currency.m_argon2Height = val; return *this; }
+  CurrencyBuilder& mostWorkHeight(uint32_t val) { m_currency.m_mostWorkHeight = val; return *this; }
 
   CurrencyBuilder& maxBlockSizeInitial(size_t val) { m_currency.m_maxBlockSizeInitial = val; return *this; }
   CurrencyBuilder& maxBlockSizeGrowthSpeedNumerator(uint64_t val) { m_currency.m_maxBlockSizeGrowthSpeedNumerator = val; return *this; }
@@ -297,6 +300,7 @@ public:
   CurrencyBuilder& testnet(bool val) {
     m_currency.m_testnet = val;
     m_currency.m_argon2Height = val ? parameters::ARGON2_HEIGHT_TESTNET : parameters::ARGON2_HEIGHT;
+    m_currency.m_mostWorkHeight = val ? parameters::MOST_WORK_HEIGHT_TESTNET : parameters::MOST_WORK_HEIGHT;
     return *this;
   }
 

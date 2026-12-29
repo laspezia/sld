@@ -22,7 +22,7 @@ class NodeServer;
 class DaemonCommandsHandler
 {
 public:
-  DaemonCommandsHandler(CryptoNote::core& core, CryptoNote::NodeServer& srv, Logging::LoggerManager& log);
+  DaemonCommandsHandler(CryptoNote::core& core, CryptoNote::NodeServer& srv, Logging::LoggerManager& log, const std::string& checkpointsFile);
 
   bool start_handling() {
     m_consoleHandler.start();
@@ -40,6 +40,7 @@ private:
   CryptoNote::NodeServer& m_srv;
   Logging::LoggerRef logger;
   Logging::LoggerManager& m_logManager;
+  const std::string m_checkpointsFile;
 
   std::string get_commands_str();
   bool print_block_by_height(uint32_t height);
@@ -49,6 +50,7 @@ private:
   bool exit(const std::vector<std::string>& args);
   bool help(const std::vector<std::string>& args);
   bool rollback(const std::vector<std::string>& args);
+  bool checkpoints(const std::vector<std::string>& args);
   bool print_alive(const std::vector<std::string>& args);
   bool print_pl(const std::vector<std::string>& args);
   bool show_hr(const std::vector<std::string>& args);

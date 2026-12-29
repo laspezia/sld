@@ -61,6 +61,8 @@ public:
   // 0 - half of what the processor has
   void setCheckThreads(unsigned count) { m_checks.setThreads(count); }
   bool init(const std::string& folder, bool loadExisting);
+  // Those that are known and new ones from our own chain, to be given to other nodes
+  std::map<uint32_t, Crypto::Hash> makeCheckpoints();
   bool deinit();
 
   // ---- Adding blocks and taking them off
@@ -228,6 +230,7 @@ private:
 
   // Blockchain.cpp
   void importBlocks();
+  void followCheckpoints();
   bool importBlock(const BlockEntry& block, uint64_t offset, uint32_t bytes);
   bool pushBlock(const Block& block, block_verification_context& bvc);
   bool pushBlock(const Block& block, const std::vector<Transaction>& transactions, block_verification_context& bvc);

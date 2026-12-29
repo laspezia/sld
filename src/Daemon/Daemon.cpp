@@ -46,6 +46,7 @@ namespace po = Common::ProgramOptions;
 namespace
 {
   const command_line::arg_descriptor<std::string> arg_config_file = {"config-file", "Settings file. By default sldd.conf next to the program, then sld.ini in the data directory", ""};
+  const command_line::arg_descriptor<std::string> arg_checkpoints = {"checkpoints", "File with checkpoints that came after this program. By default checkpoints.txt next to the program", ""};
   const command_line::arg_descriptor<uint32_t>    arg_rollback    = {"rollback", "Take so many last blocks off the chain, they will come from the network again", 0};
   const command_line::arg_descriptor<bool>        arg_os_version  = {"os-version", ""};
   const command_line::arg_descriptor<std::string> arg_log_file    = {"log-file", "", ""};
@@ -96,6 +97,9 @@ const char SETTINGS_TEMPLATE[] = R"(# Settings of the Soldo daemon. Remove the #
 # Where a new node learns about the others
 #seed-node = node.example:33711
 
+# Checkpoints that came after this program, checkpoints.txt next to it if nothing is said
+#checkpoints = D:\Soldo\checkpoints.txt
+
 # Port for other nodes, and the address to listen at (all of them if it is not set)
 #p2p-bind-port = 33711
 #p2p-bind-ip = 192.0.2.1
@@ -143,6 +147,23 @@ std::filesystem::path findSettings(const std::filesystem::path& programFolder, c
   return {};
 }
 //----------------------------------------------------------------------------------------------------------------------
+// A wrong file stops the daemon: the one who has put it there thinks that the node is protected.
+void readCheckpoints(const std::string& name, bool isWanted, Checkpoints& checkpoints, LoggerRef& logger) {
+  std::ifstream file(name);
+  if (!file) {
+    if (isWanted) {
+      throw std::runtime_error("no file with checkpoints " + name);
+    }
+    return;
+  }
+  try {
+    const size_t added = checkpoints.read(file);
+    logger(INFO) << "Checkpoints from " << name << ": " << added << " new, the last one is " << (checkpoints.points().empty() ? 0 : checkpoints.points().rbegin()->first);
+  } catch (const std::exception& e) {
+    throw std::runtime_error(name + ", " + e.what());
+  }
+}
+//----------------------------------------------------------------------------------------------------------------------
 int main(int argc, char* argv[])
 {
 #ifdef WIN32
@@ -164,6 +185,7 @@ int main(int argc, char* argv[])
     command_line::add_arg(desc_cmd_only, arg_config_file);
     command_line::add_arg(desc_cmd_only, arg_rollback);
 
+    command_line::add_arg(desc_cmd_sett, arg_checkpoints);
     command_line::add_arg(desc_cmd_sett, arg_log_file);
     command_line::add_arg(desc_cmd_sett, arg_log_level);
     command_line::add_arg(desc_cmd_sett, arg_console);
@@ -257,13 +279,21 @@ int main(int argc, char* argv[])
     CryptoNote::core ccore(currency, nullptr, logManager);
 
     CryptoNote::Checkpoints checkpoints(logManager);
-    for (const auto& cp : CryptoNote::CHECKPOINTS) {
-      checkpoints.add_checkpoint(cp.height, cp.blockId);
-    }
-
     if (!testnet_mode) {
-      ccore.set_checkpoints(std::move(checkpoints));
+      for (const auto& cp : CryptoNote::CHECKPOINTS) {
+        checkpoints.add_checkpoint(cp.height, cp.blockId);
+      }
     }
+    std::string checkpointsFile = command_line::get_arg(vm, arg_checkpoints);
+    const bool isCheckpointsFileNamed = !checkpointsFile.empty();
+    if (!isCheckpointsFileNamed) {
+      checkpointsFile = (std::filesystem::path(argv[0]).parent_path() / "checkpoints.txt").string();
+    }
+    // The file next to the program is of the real chain
+    if (isCheckpointsFileNamed || !testnet_mode) {
+      readCheckpoints(checkpointsFile, isCheckpointsFileNamed, checkpoints, logger);
+    }
+    ccore.set_checkpoints(std::move(checkpoints));
 
     CoreConfig coreConfig;
     coreConfig.init(vm);
@@ -293,7 +323,7 @@ int main(int argc, char* argv[])
 
     cprotocol.set_p2p_endpoint(&p2psrv);
     ccore.set_cryptonote_protocol(&cprotocol);
-    DaemonCommandsHandler dch(ccore, p2psrv, logManager);
+    DaemonCommandsHandler dch(ccore, p2psrv, logManager, checkpointsFile);
 
     // initialize objects
     logger(INFO) << "Initializing p2p server...";

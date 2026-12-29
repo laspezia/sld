@@ -157,17 +157,19 @@ bool Blockchain::switchToBranch(const Branch& branch, bool forgetOldBlocks, bloc
   const Lock lock(m_blockchain_lock);
   const uint32_t splitHeight = branch.front().entry->height;
 
-  // A branch without some of our payments is refused: this is how the network defends itself from taking payments back.
-  std::unordered_set<Crypto::Hash> theirs;
-  for (const BranchBlock& block : branch) {
-    theirs.insert(block.entry->bl.transactionHashes.begin(), block.entry->bl.transactionHashes.end());
-  }
-  for (uint64_t height = m_blocks.size(); height-- > splitHeight;) {
-    for (const Crypto::Hash& hash : m_blocks[height].bl.transactionHashes) {
-      if (theirs.count(hash) == 0) {
-        logger(ERROR, BRIGHT_RED) << "Attempting to switch to an alternate chain, but it lacks transaction " << hash << " from main chain, rejected";
-        bvc.m_another_branch = true;
-        return false;
+  // The former rule: a branch without some of our payments is refused, however much work is behind it.
+  if (!m_currency.mostWorkAt(branch.back().entry->height)) {
+    std::unordered_set<Crypto::Hash> theirs;
+    for (const BranchBlock& block : branch) {
+      theirs.insert(block.entry->bl.transactionHashes.begin(), block.entry->bl.transactionHashes.end());
+    }
+    for (uint64_t height = m_blocks.size(); height-- > splitHeight;) {
+      for (const Crypto::Hash& hash : m_blocks[height].bl.transactionHashes) {
+        if (theirs.count(hash) == 0) {
+          logger(ERROR, BRIGHT_RED) << "Attempting to switch to an alternate chain, but it lacks transaction " << hash << " from main chain, rejected";
+          bvc.m_another_branch = true;
+          return false;
+        }
       }
     }
   }

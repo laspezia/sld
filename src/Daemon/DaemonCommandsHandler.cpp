@@ -4,6 +4,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <ctime>
+#include <fstream>
 #include "Common/StringTools.h"
 
 #include "DaemonCommandsHandler.h"
@@ -33,9 +34,10 @@ namespace {
 DaemonCommandsHandler::DaemonCommandsHandler(
 	CryptoNote::core& core, 
 	CryptoNote::NodeServer& srv, 
-	Logging::LoggerManager& log
+	Logging::LoggerManager& log,
+	const std::string& checkpointsFile
 ) :
-  m_core(core), m_srv(srv), logger(log, "daemon"), m_logManager(log) {
+  m_core(core), m_srv(srv), logger(log, "daemon"), m_logManager(log), m_checkpointsFile(checkpointsFile) {
   m_consoleHandler.setHandler("exit", std::bind(&DaemonCommandsHandler::exit, this, std::placeholders::_1), "Shutdown the daemon");
   m_consoleHandler.setHandler("help", std::bind(&DaemonCommandsHandler::help, this, std::placeholders::_1), "Show this help");
   m_consoleHandler.setHandler("peers", std::bind(&DaemonCommandsHandler::print_pl, this, std::placeholders::_1), "Print peer list");
@@ -54,6 +56,7 @@ DaemonCommandsHandler::DaemonCommandsHandler(
   m_consoleHandler.setHandler("show_hr", std::bind(&DaemonCommandsHandler::show_hr, this, std::placeholders::_1), "Start showing hash rate");
   m_consoleHandler.setHandler("hide_hr", std::bind(&DaemonCommandsHandler::hide_hr, this, std::placeholders::_1), "Stop showing hash rate");
   m_consoleHandler.setHandler("rollback", std::bind(&DaemonCommandsHandler::rollback, this, std::placeholders::_1), "Take the last blocks off the chain and get them from the network again, rollback <number of blocks>");
+  m_consoleHandler.setHandler("checkpoints", std::bind(&DaemonCommandsHandler::checkpoints, this, std::placeholders::_1), "Write the checkpoints of this chain into " + checkpointsFile + ", other nodes can take the file");
   m_consoleHandler.setHandler("log", std::bind(&DaemonCommandsHandler::set_log, this, std::placeholders::_1), "Set log <level> - Change current log level, <level> is a number 0-4");
 
 }
@@ -84,6 +87,23 @@ bool DaemonCommandsHandler::rollback(const std::vector<std::string>& args) {
     return true;
   }
   std::cout << "Blocks in the chain now: " << m_core.rollback(count) << std::endl;
+  return true;
+}
+// --------------------------------
+bool DaemonCommandsHandler::checkpoints(const std::vector<std::string>& args) {
+  const auto points = m_core.makeCheckpoints();
+  std::ofstream file(m_checkpointsFile);
+  file << "# Blocks of the " << CryptoNote::CRYPTONOTE_NAME << " chain that are known to be right: height and hash.\n"
+          "# The file lies next to the daemon and is read when it starts. Take it only from somebody you trust.\n";
+  for (const auto& [height, hash] : points) {
+    file << height << ' ' << Common::podToHex(hash) << '\n';
+  }
+  file.close();
+  if (!file) {
+    std::cout << "Cannot write " << m_checkpointsFile << std::endl;
+  } else {
+    std::cout << points.size() << " checkpoints, the last one is " << (points.empty() ? 0 : points.rbegin()->first) << ", are in " << m_checkpointsFile << std::endl;
+  }
   return true;
 }
 // --------------------------------

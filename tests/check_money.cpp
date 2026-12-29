@@ -143,7 +143,7 @@ TEST("a payment taken off with its block waits in the pool and comes back") {
   CHECK(node.pool() == 0 && node.received(bob) == coin.amount - fee);
 }
 
-TEST("a longer branch wins if it has our payments") {
+TEST("before the change a longer branch wins only if it has our payments") {
   Node first("first");
   Node second("second");
   const AccountKeys alice = newAccount();
@@ -181,6 +181,49 @@ TEST("a longer branch wins if it has our payments") {
   CHECK(first.pool() == 0 && first.received(bob) == coin.amount - fee);
   CHECK(first.node->getTotalGeneratedAmount() == second.node->getTotalGeneratedAmount());
   first.mine(bob.address);
+}
+
+TEST("after the change more work wins, whatever payments there are") {
+  Node first("work-first", true, parameters::ARGON2_HEIGHT_TESTNET, 0);
+  Node second("work-second", true, parameters::ARGON2_HEIGHT_TESTNET, 0);
+  const AccountKeys alice = newAccount();
+  const AccountKeys bob = newAccount();
+  const AccountKeys carol = newAccount();
+  const uint64_t fee = first.currency.minimumFee();
+  const std::vector<Coin> coins = enrich(first, alice);
+  second.copy(first);
+
+  // The other branch does not know of the payment: it goes back to the pool and into a later block
+  const Transaction late = pay(alice, coins[0], bob.address, fee);
+  CHECK(first.send(late).m_added_to_pool);
+  first.mine(alice.address);
+  const auto empty1 = second.mine(carol.address);
+  const auto empty2 = second.mine(carol.address);
+  CHECK(!first.take(empty1).m_added_to_main_chain && first.received(bob) == coins[0].amount - fee);
+  const auto over = first.take(empty2);
+  CHECK(over.m_added_to_main_chain && over.m_switched_to_alt_chain && !over.m_verification_failed);
+  CHECK(first.tail() == second.tail() && first.pool() == 1 && first.received(bob) == 0);
+  second.take(first.mine(alice.address));
+  CHECK(first.tail() == second.tail() && first.pool() == 0 && first.received(bob) == coins[0].amount - fee);
+
+  // The same coin has been paid to different people in two branches. Both nodes come to one of them and go on
+  CHECK(first.send(pay(alice, coins[1], bob.address, fee)).m_added_to_pool);
+  CHECK(second.send(pay(alice, coins[1], carol.address, fee)).m_added_to_pool);
+  first.mine(alice.address);
+  const auto other1 = second.mine(alice.address);
+  const auto other2 = second.mine(alice.address);
+  CHECK(!first.take(other1).m_added_to_main_chain && first.take(other2).m_switched_to_alt_chain);
+  CHECK(first.tail() == second.tail() && first.received(bob) == coins[0].amount - fee);
+  CHECK(first.received(carol) == second.received(carol));
+  for (int i = 0; i < 3; ++i) {
+    CHECK(second.take(first.mine(bob.address)).m_added_to_main_chain);
+  }
+  CHECK(first.tail() == second.tail() && first.node->getTotalGeneratedAmount() == second.node->getTotalGeneratedAmount());
+
+  // With as much work the first one stays
+  const auto mine = first.mine(bob.address);
+  const Crypto::Hash tail = first.tail();
+  CHECK(!first.take(second.mine(bob.address)).m_added_to_main_chain && first.tail() == tail);
 }
 
 TEST("a branch that has parted long ago is refused without blame") {

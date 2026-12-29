@@ -97,8 +97,14 @@ namespace CryptoNote
 		const uint32_t ARGON2_MEMORY_KB                              = 1024;
 		// How many times more hashes a second the same machines give than before. The difficulty is multiplied by it at the change,
 		// or the blocks would pour or stop until it finds its new place.
-		const uint64_t ARGON2_SPEEDUP_NUMERATOR                      = 9;
-		const uint64_t ARGON2_SPEEDUP_DENOMINATOR                    = 2;
+		const uint64_t ARGON2_SPEEDUP_NUMERATOR                      = 16;
+		const uint64_t ARGON2_SPEEDUP_DENOMINATOR                    = 1;
+
+		// Before it a branch without one of our payments is refused even if there is more work behind it. That defends from taking a payment
+		// back, but the nodes that have seen the payment and those that have not stay on different chains for ever. From this block on the
+		// branch with more work wins, as in other coins.
+		const uint32_t MOST_WORK_HEIGHT                              = ARGON2_HEIGHT;
+		const uint32_t MOST_WORK_HEIGHT_TESTNET                      = ARGON2_HEIGHT_TESTNET;
 
 		const uint64_t CRYPTONOTE_NUMBER_OF_PERIODS_TO_FORGET_TX_DELETED_FROM_POOL = 7;  // CRYPTONOTE_NUMBER_OF_PERIODS_TO_FORGET_TX_DELETED_FROM_POOL * CRYPTONOTE_MEMPOOL_TX_LIVETIME = time to forget tx
 
