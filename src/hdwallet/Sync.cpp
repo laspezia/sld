@@ -2,6 +2,7 @@
 
 ///////////////////////////
 #include <chrono>
+#include <cstdlib>
 #include <hdwallet/Sync.h>
 ///////////////////////////
 
@@ -73,19 +74,15 @@ void syncWallet(CryptoNote::INode &node,
                   << "incorrect!" << std::endl << std::endl;
     }
 
-    /* If we open a legacy wallet then it will load the transactions but not
-       have the walletHeight == transaction height. Lets just throw away the
-       transactions and rescan. */
+    /* Transactions and no list of blocks: the file is spoilt. Clearing the caches used to throw the addresses away together with the
+       transactions: the program fell, and if it had not, it would have written a file without keys. */
     if (walletHeight == 1 && transactionCount != 0)
     {
-        std::cout << "Upgrading your wallet from an older version of the "
-                  << "software..." << std::endl << "Unfortunately, we have "
-                  << "to rescan the chain to find your transactions."
+        std::cout << WarningMsg("The history in this file does not fit its list of blocks. The keys in it are whole.")
+                  << std::endl
+                  << WarningMsg("Restore the wallet into a new file from its seed or keys.")
                   << std::endl;
-
-        transactionCount = 0;
-
-        walletInfo->wallet.clearCaches();
+        std::_Exit(1);
     }
 
     if (walletHeight == 1)

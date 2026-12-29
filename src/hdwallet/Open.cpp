@@ -4,7 +4,9 @@
 #include <hdwallet/Open.h>
 #include "Common/StringTools.h"
 
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 
 #include <Common/Base58.h>
 
@@ -209,6 +211,15 @@ Maybe<std::shared_ptr<WalletInfo>> openWallet(CryptoNote::WalletGreen &wallet,
                                               Config &config)
 {
     const std::string walletFileName = getExistingWalletFileName(config);
+
+    /* The first byte is the version, sldw writes 1 or 2. Such a file would be turned into one of ours at once, and sldw could not open it
+       any more. */
+    if (std::ifstream(walletFileName, std::ios::binary).peek() <= 2)
+    {
+        std::cout << WarningMsg("This file has been made by sldw. Open it with sldw, it has not been changed here.")
+                  << std::endl;
+        std::_Exit(1);
+    }
 
     bool initial = true;
 
