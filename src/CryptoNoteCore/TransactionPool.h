@@ -1,207 +1,144 @@
 // Copyright (c) 2011-2016 The Cryptonote developers
 // Copyright (c) 2014-2017 XDN-project developers
-// Distributed under the MIT/X11 software license, see the accompanying
-// file COPYING or http://www.opensource.org/licenses/mit-license.php.
-
+//
+// The transactions that wait for a block. A stranger can send as many of them as they like, so there is a limit, and what pays better
+// pushes out what pays worse.
 #pragma once
 
+#include <ctime>
+#include <functional>
+#include <list>
+#include <mutex>
 #include <set>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
-
-// multi index
 #include "Common/MultiIndex.h"
-#include "Common/Util.h"
-#include "Common/int-util.h"
 #include "Common/ObserverManager.h"
-#include "crypto/hash.h"
-
+#include "CryptoNoteCore/BlockchainIndices.h"
 #include "CryptoNoteCore/CryptoNoteBasic.h"
-#include "CryptoNoteCore/CryptoNoteBasicImpl.h"
 #include "CryptoNoteCore/Currency.h"
 #include "CryptoNoteCore/ITimeProvider.h"
 #include "CryptoNoteCore/ITransactionValidator.h"
 #include "CryptoNoteCore/ITxPoolObserver.h"
 #include "CryptoNoteCore/VerificationContext.h"
-#include "CryptoNoteCore/BlockchainIndices.h"
-
-#include <Logging/LoggerRef.h>
+#include "Logging/LoggerRef.h"
 
 namespace CryptoNote {
 
-  class ISerializer;
+class ISerializer;
 
-  class OnceInTimeInterval {
-  public:
-    OnceInTimeInterval(unsigned interval, CryptoNote::ITimeProvider& timeProvider)
-      : m_interval(interval), m_timeProvider(timeProvider) {
-      m_lastWorkedTime = 0;
-    }
+class tx_memory_pool {
+public:
+  tx_memory_pool(const Currency& currency, ITransactionValidator& validator, ITimeProvider& timeProvider, Logging::ILogger& logger);
 
-    template<class functor_t>
-    bool call(functor_t functr) {
-      time_t now = m_timeProvider.now();
+  bool addObserver(ITxPoolObserver* observer) { return m_observerManager.add(observer); }
+  bool removeObserver(ITxPoolObserver* observer) { return m_observerManager.remove(observer); }
 
-      if (now - m_lastWorkedTime > m_interval) {
-        bool res = functr();
-        m_lastWorkedTime = m_timeProvider.now();
-        return res;
+  // The pool survives a restart in a file
+  bool init(const std::string& folder);
+  bool deinit();
+  void on_idle();
+
+  // Transactions of blocks are taken without a fee and past the limits: whether they are good is decided with the block.
+  bool add_tx(const Transaction& tx, const Crypto::Hash& id, size_t blobSize, tx_verification_context& result, bool keptByBlock);
+  bool add_tx(const Transaction& tx, tx_verification_context& result, bool keptByBlock);
+  // Gives the transaction and forgets it
+  bool take_tx(const Crypto::Hash& id, Transaction& tx, size_t& blobSize, uint64_t& fee);
+
+  // Chooses what to put into the next block
+  bool fill_block_template(Block& block, size_t medianSize, size_t maxCumulativeSize, uint64_t alreadyGeneratedCoins, size_t& totalSize, uint64_t& fee);
+
+  bool have_tx(const Crypto::Hash& id) const;
+  size_t get_transactions_count() const;
+  void get_transactions(std::list<Transaction>& txs) const;
+  // What has come and what has gone since the other side knew these
+  void get_difference(const std::vector<Crypto::Hash>& known, std::vector<Crypto::Hash>& added, std::vector<Crypto::Hash>& deleted) const;
+  bool getTransactionIdsByPaymentId(const Crypto::Hash& paymentId, std::vector<Crypto::Hash>& transactionIds);
+  bool getTransactionIdsByTimestamp(uint64_t timestampBegin, uint64_t timestampEnd, uint32_t limit, std::vector<Crypto::Hash>& hashes, uint64_t& count);
+  std::string print_pool(bool isShort) const;
+
+  template <typename Ids, typename Transactions, typename Missed>
+  void getTransactions(const Ids& ids, Transactions& txs, Missed& missed) const {
+    const Lock lock(m_lock);
+    for (const auto& id : ids) {
+      const auto found = m_transactions.find(id);
+      if (found == m_transactions.end()) {
+        missed.push_back(id);
+      } else {
+        txs.push_back(found->tx);
       }
-
-      return true;
     }
+  }
 
-  private:
-    time_t m_lastWorkedTime;
-    unsigned m_interval;
-    CryptoNote::ITimeProvider& m_timeProvider;
+  // For those who need the pool and the chain not to change between two questions. The pool goes first.
+  void lock() const { m_lock.lock(); }
+  void unlock() const { m_lock.unlock(); }
+  std::unique_lock<std::recursive_mutex> obtainGuard() const { return std::unique_lock<std::recursive_mutex>(m_lock); }
+
+  void serialize(ISerializer& s);
+
+  // The validator remembers here what it has already checked
+  struct TransactionCheckInfo {
+    BlockInfo maxUsedBlock;
+    BlockInfo lastFailedBlock;
   };
 
-  using CryptoNote::BlockInfo;
-
-  /************************************************************************/
-  /*                                                                      */
-  /************************************************************************/
-  class tx_memory_pool {
-  public:
-    tx_memory_pool(
-      const CryptoNote::Currency& currency, 
-      CryptoNote::ITransactionValidator& validator,
-      CryptoNote::ITimeProvider& timeProvider,
-      Logging::ILogger& log);
-
-    bool addObserver(ITxPoolObserver* observer);
-    bool removeObserver(ITxPoolObserver* observer);
-
-    // load/store operations
-    bool init(const std::string& config_folder);
-    bool deinit();
-
-    bool have_tx(const Crypto::Hash &id) const;
-    bool add_tx(const Transaction &tx, const Crypto::Hash &id, size_t blobSize, tx_verification_context& tvc, bool keeped_by_block);
-    bool add_tx(const Transaction &tx, tx_verification_context& tvc, bool keeped_by_block);
-    //gets tx and remove it from pool
-    bool take_tx(const Crypto::Hash &id, Transaction &tx, size_t& blobSize, uint64_t& fee);
-
-    bool on_blockchain_inc(uint64_t new_block_height, const Crypto::Hash& top_block_id);
-    bool on_blockchain_dec(uint64_t new_block_height, const Crypto::Hash& top_block_id);
-
-    void lock() const;
-    void unlock() const;
-    std::unique_lock<std::recursive_mutex> obtainGuard() const;
-
-    bool fill_block_template(Block &bl, size_t median_size, size_t maxCumulativeSize, uint64_t already_generated_coins, size_t &total_size, uint64_t &fee);
-
-    void get_transactions(std::list<Transaction>& txs) const;
-    void get_difference(const std::vector<Crypto::Hash>& known_tx_ids, std::vector<Crypto::Hash>& new_tx_ids, std::vector<Crypto::Hash>& deleted_tx_ids) const;
-    size_t get_transactions_count() const;
-    std::string print_pool(bool short_format) const;
-    void on_idle();
-
-    bool getTransactionIdsByPaymentId(const Crypto::Hash& paymentId, std::vector<Crypto::Hash>& transactionIds);
-    bool getTransactionIdsByTimestamp(uint64_t timestampBegin, uint64_t timestampEnd, uint32_t transactionsNumberLimit, std::vector<Crypto::Hash>& hashes, uint64_t& transactionsNumberWithinTimestamps);
-
-    template<class t_ids_container, class t_tx_container, class t_missed_container>
-    void getTransactions(const t_ids_container& txsIds, t_tx_container& txs, t_missed_container& missedTxs) {
-      std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
-
-      for (const auto& id : txsIds) {
-        auto it = m_transactions.find(id);
-        if (it == m_transactions.end()) {
-          missedTxs.push_back(id);
-        } else {
-          txs.push_back(it->tx);
-        }
-      }
-    }
-
-    void serialize(ISerializer& s);
-
-    struct TransactionCheckInfo {
-      BlockInfo maxUsedBlock;
-      BlockInfo lastFailedBlock;
-    };
-
-    struct TransactionDetails : public TransactionCheckInfo {
-      Crypto::Hash id;
-      Transaction tx;
-      size_t blobSize;
-      uint64_t fee;
-      bool keptByBlock;
-      time_t receiveTime;
-    };
-
-  private:
-
-    struct TransactionPriorityComparator {
-      // lhs > hrs
-      bool operator()(const TransactionDetails& lhs, const TransactionDetails& rhs) const {
-        // price(lhs) = lhs.fee / lhs.blobSize
-        // price(lhs) > price(rhs) -->
-        // lhs.fee / lhs.blobSize > rhs.fee / rhs.blobSize -->
-        // lhs.fee * rhs.blobSize > rhs.fee * lhs.blobSize
-        uint64_t lhs_hi, lhs_lo = mul128(lhs.fee, rhs.blobSize, &lhs_hi);
-        uint64_t rhs_hi, rhs_lo = mul128(rhs.fee, lhs.blobSize, &rhs_hi);
-
-        return
-          // prefer more profitable transactions
-          (lhs_hi >  rhs_hi) ||
-          (lhs_hi == rhs_hi && lhs_lo >  rhs_lo) ||
-          // prefer smaller
-          (lhs_hi == rhs_hi && lhs_lo == rhs_lo && lhs.blobSize <  rhs.blobSize) ||
-          // prefer older
-          (lhs_hi == rhs_hi && lhs_lo == rhs_lo && lhs.blobSize == rhs.blobSize && lhs.receiveTime < rhs.receiveTime);
-      }
-    };
-
-    struct ById {};
-    struct ByFee {};
-
-    typedef Common::MultiIndex<TransactionDetails,
-      Common::HashedUnique<ById, &TransactionDetails::id>,
-      Common::Ordered<ByFee, std::identity{}, TransactionPriorityComparator>
-    > tx_container_t;
-
-    typedef std::pair<uint64_t, uint64_t> GlobalOutput;
-    typedef std::set<GlobalOutput> GlobalOutputsContainer;
-    typedef std::unordered_map<Crypto::KeyImage, std::unordered_set<Crypto::Hash> > key_images_container;
-
-
-    // double spending checking
-    bool addTransactionInputs(const Crypto::Hash& id, const Transaction& tx, bool keptByBlock);
-    bool haveSpentInputs(const Transaction& tx) const;
-    bool makeRoomFor(const TransactionDetails& txd);
-    bool removeTransactionInputs(const Crypto::Hash& id, const Transaction& tx, bool keptByBlock);
-
-    tx_container_t::iterator removeTransaction(tx_container_t::iterator i);
-    bool removeExpiredTransactions();
-    bool is_transaction_ready_to_go(const Transaction& tx, TransactionCheckInfo& txd) const;
-
-    void buildIndices();
-
-    Tools::ObserverManager<ITxPoolObserver> m_observerManager;
-    const CryptoNote::Currency& m_currency;
-    OnceInTimeInterval m_txCheckInterval;
-    mutable std::recursive_mutex m_transactions_lock;
-    key_images_container m_spent_key_images;
-    GlobalOutputsContainer m_spentOutputs;
-
-    std::string m_config_folder;
-    CryptoNote::ITransactionValidator& m_validator;
-    CryptoNote::ITimeProvider& m_timeProvider;
-
-    tx_container_t m_transactions;  
-    tx_container_t::nth_index<1>::type& m_fee_index;
-    size_t m_totalBlobSize = 0;
-    std::unordered_map<Crypto::Hash, uint64_t> m_recentlyDeletedTransactions;
-
-    Logging::LoggerRef logger;
-
-    PaymentIdIndex m_paymentIdIndex;
-    TimestampTransactionsIndex m_timestampIndex;
-    std::unordered_map<Crypto::Hash, uint64_t> m_ttlIndex;
+  struct TransactionDetails : public TransactionCheckInfo {
+    Crypto::Hash id;
+    Transaction tx;
+    size_t blobSize = 0;
+    uint64_t fee = 0;
+    bool keptByBlock = false;
+    time_t receiveTime = 0;
   };
+
+private:
+  using Lock = std::lock_guard<std::recursive_mutex>;
+  using MultisignatureOutputId = std::pair<uint64_t, uint64_t>;
+
+  struct PaysBetter {
+    bool operator()(const TransactionDetails& a, const TransactionDetails& b) const;
+  };
+  struct ById {};
+  struct ByProfit {};
+  using Container = Common::MultiIndex<TransactionDetails,
+    Common::HashedUnique<ById, &TransactionDetails::id>,
+    Common::Ordered<ByProfit, std::identity{}, PaysBetter>>;
+
+  bool refuse(tx_verification_context& result, const Crypto::Hash& id, const std::string& why) const;
+  bool isReady(const TransactionDetails& details, TransactionCheckInfo& info) const;
+  bool makeRoomFor(const TransactionDetails& details);
+  bool insert(TransactionDetails&& details);
+  Container::iterator remove(Container::iterator place);
+  bool removeExpired();
+  bool haveSpentInputs(const Transaction& tx) const;
+  void clear();
+
+  const Currency& m_currency;
+  ITransactionValidator& m_validator;
+  ITimeProvider& m_timeProvider;
+  Logging::LoggerRef logger;
+  Tools::ObserverManager<ITxPoolObserver> m_observerManager;
+  mutable std::recursive_mutex m_lock;
+  std::string m_folder;
+  time_t m_lastCleaning = 0;
+
+  Container m_transactions;
+  size_t m_totalBlobSize = 0;
+
+  // Everything below follows from the transactions
+  std::unordered_map<Crypto::KeyImage, std::unordered_set<Crypto::Hash>> m_keyImages;
+  std::set<MultisignatureOutputId> m_spentOutputs;
+  PaymentIdIndex m_paymentIdIndex;
+  TimestampTransactionsIndex m_timestampIndex;
+  std::unordered_map<Crypto::Hash, uint64_t> m_ttlIndex;
+
+  // So that the neighbours do not bring back what has just expired
+  std::unordered_map<Crypto::Hash, uint64_t> m_recentlyDeleted;
+};
+
 }
-
-

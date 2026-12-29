@@ -118,7 +118,9 @@ private:
   int handle_timed_sync(COMMAND_TIMED_SYNC::request& arg, COMMAND_TIMED_SYNC::response& rsp, P2pConnectionContext& context);
   int handle_ping(COMMAND_PING::request& arg, COMMAND_PING::response& rsp, P2pConnectionContext& context);
   bool handleTimedSyncResponse(const BinaryArray& in, P2pConnectionContext& context);
-  bool try_ping(const basic_node_data& node_data, P2pConnectionContext& context);
+  // Whether the node that has come can be reached by the address it names
+  void pingBack(const basic_node_data& node, const System::IpAddress& ip);
+  bool try_ping(const basic_node_data& node, const NetworkAddress& address);
 
   //----------------- IP2pEndpoint ----------------
   virtual void relay_notify_to_all(int command, const BinaryArray& data_buff, const net_connection_id* excludeConnection) override;
@@ -194,6 +196,7 @@ private:
   };
   std::map<NetworkAddress, Failures> m_failures;
   std::map<System::IpAddress, Clock::time_point> m_bans;
+  size_t m_pingsBack = 0;
 
   std::string m_config_folder;
   std::string m_p2p_state_filename;

@@ -45,8 +45,14 @@ public:
 
 private:
   Common::JsonValue value;
-  std::vector<const Common::JsonValue*> chain;
-  std::vector<size_t> idxs;
+
+  // The objects and arrays we are inside of. The sender decides what they really are, so the type is checked on entering: a message
+  // with an array in the place of an object used to bring the node down.
+  struct Level {
+    const Common::JsonValue* value;
+    size_t next;  // in an array
+  };
+  std::vector<Level> levels;
 
   const Common::JsonValue* getValue(Common::StringView name);
 

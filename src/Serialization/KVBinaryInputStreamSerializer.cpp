@@ -73,10 +73,14 @@ std::string readString(Common::IInputStream& s) {
     throw std::runtime_error("string size is too big");
   }
 
+  // The size comes from the data: read by portions, do not allocate what was only promised.
+  const uint64_t PORTION = 64 * 1024;
   std::string str;
-  str.resize(size);
-  if (size) {
-    read(s, &str[0], size);
+  while (str.size() < size) {
+    const size_t offset = str.size();
+    const size_t portion = static_cast<size_t>(std::min<uint64_t>(PORTION, size - offset));
+    str.resize(offset + portion);
+    read(s, &str[offset], portion);
   }
   return str;
 }

@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstring>
+#include <algorithm>
 #include <list>
 #include <map>
 #include <string>
@@ -137,7 +138,7 @@ bool serializeMap(MapT& value, Common::StringView name, CryptoNote::ISerializer&
   }
 
   if (serializer.type() == CryptoNote::ISerializer::INPUT) {
-    reserve(size);
+    reserve(std::min<size_t>(size, 1000));  // it is only a promise
 
     for (size_t i = 0; i < size; ++i) {
       typename MapT::key_type key;

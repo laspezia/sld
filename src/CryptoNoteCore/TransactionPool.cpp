@@ -1,793 +1,542 @@
 // Copyright (c) 2011-2016 The Cryptonote developers
 // Copyright (c) 2014-2017 XDN-project developers
-// Distributed under the MIT/X11 software license, see the accompanying
-// file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "TransactionPool.h"
 
 #include <algorithm>
-#include <ctime>
-#include <vector>
-#include <unordered_set>
-
+#include <cstring>
 #include <filesystem>
+#include <iterator>
+#include <sstream>
 
-#include "Common/int-util.h"
 #include "Common/Util.h"
-#include "crypto/hash.h"
-
-#include "Serialization/SerializationTools.h"
-#include "Serialization/BinarySerializationTools.h"
-
+#include "Common/int-util.h"
+#include "CryptoNoteBasicImpl.h"
+#include "CryptoNoteConfig.h"
 #include "CryptoNoteFormatUtils.h"
 #include "CryptoNoteTools.h"
-#include "CryptoNoteConfig.h"
+#include "Serialization/BinarySerializationTools.h"
+#include "Serialization/SerializationTools.h"
 #include "TransactionExtra.h"
 
 using namespace Logging;
 
-#undef ERROR
-
 namespace CryptoNote {
 
-  // --------------------------------
+namespace {
 
-  // BlockTemplate
-  // --------------------------------
+constexpr time_t CLEANING_INTERVAL = 60;
+constexpr uint8_t FILE_VERSION = 1;
 
-  class BlockTemplate {
-  public:
+// The time may be anything the sender has written, and the standard function returns nothing for what is too far away
+std::string timeText(uint64_t time) {
+  const std::time_t value = static_cast<std::time_t>(time);
+  const char* const text = std::ctime(&value);
+  return text == nullptr ? std::to_string(time) : std::string(text, std::strcspn(text, "\n"));
+}
 
-    bool addTransaction(const Crypto::Hash& txid, const Transaction& tx) {
-      if (!canAdd(tx))
-        return false;
+// Some transactions have no fee and live only until this moment. 0 - it is an ordinary one.
+uint64_t timeToLive(const Transaction& tx) {
+  std::vector<TransactionExtraField> fields;
+  parseTransactionExtra(tx.extra, fields);
+  TransactionExtraTTL ttl;
+  return findTransactionExtraFieldByType(fields, ttl) ? ttl.ttl : 0;
+}
 
-      for (const auto& in : tx.inputs) {
-        if (in.type() == typeid(KeyInput)) {
-          auto r = m_keyImages.insert(std::get<KeyInput>(in).keyImage);
-          (void)r; //just to make compiler to shut up
-          assert(r.second);
-        } else if (in.type() == typeid(MultisignatureInput)) {
-          const auto& msig = std::get<MultisignatureInput>(in);
-          auto r = m_usedOutputs.insert(std::make_pair(msig.amount, msig.outputIndex));
-          (void)r; //just to make compiler to shut up
-          assert(r.second);
+// The transactions of one block must not spend the same
+class SpentInBlock {
+public:
+  // False: something is spent already, nothing has been added
+  bool add(const Transaction& tx) {
+    for (const TransactionInput& input : tx.inputs) {
+      if (const auto* key = std::get_if<KeyInput>(&input.base())) {
+        if (m_keyImages.count(key->keyImage) != 0) {
+          return false;
+        }
+      } else if (const auto* multisignature = std::get_if<MultisignatureInput>(&input.base())) {
+        if (m_outputs.count({multisignature->amount, multisignature->outputIndex}) != 0) {
+          return false;
         }
       }
+    }
+    for (const TransactionInput& input : tx.inputs) {
+      if (const auto* key = std::get_if<KeyInput>(&input.base())) {
+        m_keyImages.insert(key->keyImage);
+      } else if (const auto* multisignature = std::get_if<MultisignatureInput>(&input.base())) {
+        m_outputs.insert({multisignature->amount, multisignature->outputIndex});
+      }
+    }
+    return true;
+  }
 
-      m_txHashes.push_back(txid);
+private:
+  std::unordered_set<Crypto::KeyImage> m_keyImages;
+  std::set<std::pair<uint64_t, uint64_t>> m_outputs;
+};
+
+}
+
+// More for a byte, then the smaller, then the older
+bool tx_memory_pool::PaysBetter::operator()(const TransactionDetails& a, const TransactionDetails& b) const {
+  // a.fee / a.blobSize > b.fee / b.blobSize without division
+  uint64_t aHigh = 0;
+  const uint64_t aLow = mul128(a.fee, b.blobSize, &aHigh);
+  uint64_t bHigh = 0;
+  const uint64_t bLow = mul128(b.fee, a.blobSize, &bHigh);
+  if (aHigh != bHigh) {
+    return aHigh > bHigh;
+  }
+  if (aLow != bLow) {
+    return aLow > bLow;
+  }
+  return a.blobSize != b.blobSize ? a.blobSize < b.blobSize : a.receiveTime < b.receiveTime;
+}
+
+tx_memory_pool::tx_memory_pool(const Currency& currency, ITransactionValidator& validator, ITimeProvider& timeProvider, ILogger& log) :
+  m_currency(currency), m_validator(validator), m_timeProvider(timeProvider), logger(log, "txpool") {
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+// COMING AND GOING
+// --------------------------------------------------------------------------------------------------------------------
+
+bool tx_memory_pool::refuse(tx_verification_context& result, const Crypto::Hash& id, const std::string& why) const {
+  logger(INFO) << "Transaction " << id << " is refused: " << why;
+  result.m_verification_failed = true;
+  return false;
+}
+
+bool tx_memory_pool::add_tx(const Transaction& tx, tx_verification_context& result, bool keptByBlock) {
+  Crypto::Hash id = NULL_HASH;
+  size_t blobSize = 0;
+  getObjectHash(tx, id, blobSize);
+  return add_tx(tx, id, blobSize, result, keptByBlock);
+}
+
+bool tx_memory_pool::add_tx(const Transaction& tx, const Crypto::Hash& id, size_t blobSize, tx_verification_context& result, bool keptByBlock) {
+  if (!check_inputs_types_supported(tx)) {
+    return refuse(result, id, "inputs of an unknown type");
+  }
+  const uint64_t inputs = m_currency.getTransactionAllInputsAmount(tx);
+  const uint64_t outputs = get_outs_money_amount(tx);
+  if (outputs > inputs) {
+    return refuse(result, id, "it spends " + m_currency.formatAmount(outputs) + " and has " + m_currency.formatAmount(inputs));
+  }
+
+  const uint64_t fee = inputs - outputs;
+  const uint64_t ttl = timeToLive(tx);
+  const bool isFusion = fee == 0 && m_currency.isFusionTransaction(tx, blobSize);
+
+  TransactionDetails details;
+  if (!keptByBlock) {
+    if (ttl != 0) {
+      const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+      if (ttl <= now) {
+        return refuse(result, id, "its time to live has passed");
+      }
+      if (ttl - now > m_currency.mempoolTxLiveTime() + m_currency.blockFutureTimeLimit()) {
+        return refuse(result, id, "its time to live is too long");
+      }
+      if (fee != 0) {
+        return refuse(result, id, "there is a fee and a time to live, it may have only one of them");
+      }
+    } else if (!isFusion && fee < m_currency.minimumFee()) {
+      result.m_tx_fee_too_small = true;
+      return refuse(result, id, "the fee is " + m_currency.formatAmount(fee) + ", the least one is " + m_currency.formatAmount(m_currency.minimumFee()));
+    }
+
+    // From the cheap checks to the expensive ones: whoever wants to load us pays for it too
+    if (tx.extra.size() > parameters::MEMPOOL_TX_EXTRA_LIMIT) {
+      return refuse(result, id, "its extra is too big, " + std::to_string(tx.extra.size()) + " bytes");
+    }
+    if (!m_validator.checkTransactionSize(blobSize)) {
+      return refuse(result, id, "it is too big, " + std::to_string(blobSize) + " bytes");
+    }
+    if (hasDuplicateRingMembers(tx)) {
+      return refuse(result, id, "it names the same output twice in one ring");
+    }
+    if (haveSpentInputs(tx)) {
+      return refuse(result, id, "another one in the pool spends the same");
+    }
+    if (!m_validator.checkTransactionInputs(tx, details.maxUsedBlock)) {
+      return refuse(result, id, "wrong inputs");
+    }
+  }
+
+  details.id = id;
+  details.tx = tx;
+  details.blobSize = blobSize;
+  details.fee = fee;
+  details.keptByBlock = keptByBlock;
+  details.receiveTime = m_timeProvider.now();
+
+  const Lock lock(m_lock);
+  if (!keptByBlock) {
+    // Neither is a fault of the sender
+    if (m_recentlyDeleted.count(id) != 0) {
+      logger(INFO) << "Trying to add recently deleted transaction. Ignore: " << id;
       return true;
     }
-
-    const std::vector<Crypto::Hash>& getTransactions() const {
-      return m_txHashes;
+    if (!makeRoomFor(details)) {
+      logger(INFO) << "Pool is full, transaction is not better than those already here: " << id;
+      return true;
     }
+  }
+  if (!insert(std::move(details))) {
+    logger(ERROR, BRIGHT_RED) << "transaction already exists at inserting in memory pool";
+    return false;
+  }
 
-  private:
+  result.m_added_to_pool = true;
+  result.m_should_be_relayed = !keptByBlock && (fee > 0 || isFusion || ttl != 0);
+  result.m_verification_failed = false;
+  return true;
+}
 
-    bool canAdd(const Transaction& tx) {
-      for (const auto& in : tx.inputs) {
-        if (in.type() == typeid(KeyInput)) {
-          if (m_keyImages.count(std::get<KeyInput>(in).keyImage)) {
-            return false;
-          }
-        } else if (in.type() == typeid(MultisignatureInput)) {
-          const auto& msig = std::get<MultisignatureInput>(in);
-          if (m_usedOutputs.count(std::make_pair(msig.amount, msig.outputIndex))) {
-            return false;
-          }
+bool tx_memory_pool::take_tx(const Crypto::Hash& id, Transaction& tx, size_t& blobSize, uint64_t& fee) {
+  const Lock lock(m_lock);
+  const auto place = m_transactions.find(id);
+  if (place == m_transactions.end()) {
+    return false;
+  }
+  tx = place->tx;
+  blobSize = place->blobSize;
+  fee = place->fee;
+  remove(place);
+  return true;
+}
+
+// The transaction together with everything that follows from it
+bool tx_memory_pool::insert(TransactionDetails&& details) {
+  const auto [place, isNew] = m_transactions.insert(std::move(details));
+  if (!isNew) {
+    return false;
+  }
+
+  m_totalBlobSize += place->blobSize;
+  for (const TransactionInput& input : place->tx.inputs) {
+    if (const auto* key = std::get_if<KeyInput>(&input.base())) {
+      m_keyImages[key->keyImage].insert(place->id);
+    } else if (const auto* multisignature = std::get_if<MultisignatureInput>(&input.base())) {
+      if (!place->keptByBlock) {
+        m_spentOutputs.insert({multisignature->amount, multisignature->outputIndex});
+      }
+    }
+  }
+  m_paymentIdIndex.add(place->tx);
+  m_timestampIndex.add(place->receiveTime, place->id);
+  if (const uint64_t ttl = timeToLive(place->tx)) {
+    m_ttlIndex.emplace(place->id, ttl);
+  }
+  return true;
+}
+
+tx_memory_pool::Container::iterator tx_memory_pool::remove(Container::iterator place) {
+  m_totalBlobSize -= place->blobSize;
+  for (const TransactionInput& input : place->tx.inputs) {
+    if (const auto* key = std::get_if<KeyInput>(&input.base())) {
+      const auto users = m_keyImages.find(key->keyImage);
+      if (users != m_keyImages.end()) {
+        users->second.erase(place->id);
+        if (users->second.empty()) {
+          m_keyImages.erase(users);
         }
       }
-      return true;
+    } else if (const auto* multisignature = std::get_if<MultisignatureInput>(&input.base())) {
+      if (!place->keptByBlock) {
+        m_spentOutputs.erase({multisignature->amount, multisignature->outputIndex});
+      }
     }
-    
-    std::unordered_set<Crypto::KeyImage> m_keyImages;
-    std::set<std::pair<uint64_t, uint64_t>> m_usedOutputs;
-    std::vector<Crypto::Hash> m_txHashes;
+  }
+  m_paymentIdIndex.remove(place->tx);
+  m_timestampIndex.remove(place->receiveTime, place->id);
+  m_ttlIndex.erase(place->id);
+  return m_transactions.erase(place);
+}
+
+bool tx_memory_pool::haveSpentInputs(const Transaction& tx) const {
+  const Lock lock(m_lock);
+  return std::any_of(tx.inputs.begin(), tx.inputs.end(), [this](const TransactionInput& input) {
+    if (const auto* key = std::get_if<KeyInput>(&input.base())) {
+      return m_keyImages.count(key->keyImage) != 0;
+    }
+    const auto* multisignature = std::get_if<MultisignatureInput>(&input.base());
+    return multisignature != nullptr && m_spentOutputs.count({multisignature->amount, multisignature->outputIndex}) != 0;
+  });
+}
+
+// Frees the place by dropping the least profitable transactions, but only for a more profitable newcomer: otherwise a flood of the
+// cheapest ones would push out everybody else.
+bool tx_memory_pool::makeRoomFor(const TransactionDetails& details) {
+  size_t count = m_transactions.size();
+  size_t bytes = m_totalBlobSize;
+  const auto fits = [&] {
+    return count < parameters::MEMPOOL_TX_COUNT_LIMIT && bytes + details.blobSize <= parameters::MEMPOOL_TX_BYTES_LIMIT;
   };
 
-  using CryptoNote::BlockInfo;
-
-  // --------------------------------
-
-  tx_memory_pool::tx_memory_pool(
-    const CryptoNote::Currency& currency, 
-    CryptoNote::ITransactionValidator& validator, 
-    CryptoNote::ITimeProvider& timeProvider,
-    Logging::ILogger& log) :
-    m_currency(currency),
-    m_validator(validator), 
-    m_timeProvider(timeProvider), 
-    m_txCheckInterval(60, timeProvider),
-    m_fee_index(m_transactions.get<ByFee>()),
-    logger(log, "txpool") {
-  }
-  // --------------------------------
-
-  bool tx_memory_pool::add_tx(const Transaction &tx, /*const Crypto::Hash& tx_prefix_hash,*/ const Crypto::Hash &id, size_t blobSize, tx_verification_context& tvc, bool keptByBlock) {
-    if (!check_inputs_types_supported(tx)) {
-      tvc.m_verification_failed = true;
+  std::vector<Crypto::Hash> victims;
+  const auto& byProfit = m_transactions.get<ByProfit>();
+  for (auto it = byProfit.rbegin(); it != byProfit.rend() && !fits(); ++it) {
+    if (it->keptByBlock) {
+      continue;
+    }
+    if (!PaysBetter()(details, *it)) {
       return false;
     }
-
-    uint64_t inputs_amount = m_currency.getTransactionAllInputsAmount(tx);
-    uint64_t outputs_amount = get_outs_money_amount(tx);
-
-    if (outputs_amount > inputs_amount) {
-      logger(INFO) << "transaction use more money then it has: use " << m_currency.formatAmount(outputs_amount) <<
-        ", have " << m_currency.formatAmount(inputs_amount);
-      tvc.m_verification_failed = true;
-      return false;
-    }
-
-    std::vector<TransactionExtraField> txExtraFields;
-    parseTransactionExtra(tx.extra, txExtraFields);
-    TransactionExtraTTL ttl;
-    if (!findTransactionExtraFieldByType(txExtraFields, ttl)) {
-      ttl.ttl = 0;
-    }
-
-    const uint64_t fee = inputs_amount - outputs_amount;
-    bool isFusionTransaction = fee == 0 && m_currency.isFusionTransaction(tx, blobSize);
-    if (!keptByBlock && !isFusionTransaction && ttl.ttl == 0 && fee < m_currency.minimumFee()) {
-      logger(INFO) << "transaction fee is not enough: " << m_currency.formatAmount(fee) <<
-        ", minimum fee: " << m_currency.formatAmount(m_currency.minimumFee());
-      tvc.m_verification_failed = true;
-      tvc.m_tx_fee_too_small = true;
-      return false;
-    }
-
-    if (ttl.ttl != 0 && !keptByBlock) {
-      uint64_t now = static_cast<uint64_t>(time(nullptr));
-      if (ttl.ttl <= now) {
-        logger(WARNING, BRIGHT_YELLOW) << "Transaction TTL has already expired: tx = " << id << ", ttl = " << ttl.ttl;
-        tvc.m_verification_failed = true;
-        return false;
-      } else if (ttl.ttl - now > m_currency.mempoolTxLiveTime() + m_currency.blockFutureTimeLimit()) {
-        logger(WARNING, BRIGHT_YELLOW) << "Transaction TTL is out of range: tx = " << id << ", ttl = " << ttl.ttl;
-        tvc.m_verification_failed = true;
-        return false;
-      }
-
-      if (fee != 0) {
-        logger(WARNING, BRIGHT_YELLOW) << "Transaction with TTL has non-zero fee: tx = " << id << ", fee = " << m_currency.formatAmount(fee);
-        tvc.m_verification_failed = true;
-        return false;
-      }
-    }
-
-    //check key images for transaction if it is not kept by block
-    if (!keptByBlock) {
-		std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);	
-		if (haveSpentInputs(tx)) {			
-			logger(INFO, RED) 
-				<< "Transaction with id = " 
-				<< id 
-				<< " used already spent inputs";
-
-			tvc.m_verification_failed = true;
-
-			return false;
-		}
-    }
-
-    if (!keptByBlock) {
-      if (tx.extra.size() > parameters::MEMPOOL_TX_EXTRA_LIMIT) {
-        logger(INFO) << "Transaction extra is too big: " << tx.extra.size() << " bytes, tx = " << id;
-        tvc.m_verification_failed = true;
-        return false;
-      }
-
-      if (hasDuplicateRingMembers(tx)) {
-        logger(INFO) << "Transaction names the same output twice in one ring, tx = " << id;
-        tvc.m_verification_failed = true;
-        return false;
-      }
-    }
-
-    BlockInfo maxUsedBlock;
-
-    // The inputs of a transaction from a block are checked together with the block. Checking the signatures here as well only made
-    // the synchronization twice as slow: the result did not matter.
-    if (keptByBlock) {
-      maxUsedBlock.clear();
-    } else {
-      // The size goes first: checking signatures of a huge transaction takes a lot of time
-      if (!m_validator.checkTransactionSize(blobSize)) {
-        logger(INFO) << "tx too big, rejected";
-        tvc.m_verification_failed = true;
-        return false;
-      }
-
-      if (!m_validator.checkTransactionInputs(tx, maxUsedBlock)) {
-        logger(INFO) << "tx used wrong inputs, rejected";
-        tvc.m_verification_failed = true;
-        return false;
-      }
-    }
-
-    std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
-
-    if (!keptByBlock && m_recentlyDeletedTransactions.find(id) != m_recentlyDeletedTransactions.end()) {
-      logger(INFO) << "Trying to add recently deleted transaction. Ignore: " << id;
-      tvc.m_verification_failed = false;
-      tvc.m_should_be_relayed = false;
-      tvc.m_added_to_pool = false;
-      return true;
-    }
-
-    // add to pool
-    {
-      TransactionDetails txd;
-
-      txd.id = id;
-      txd.blobSize = blobSize;
-      txd.tx = tx;
-      txd.fee = fee;
-      txd.keptByBlock = keptByBlock;
-      txd.receiveTime = m_timeProvider.now();
-
-      txd.maxUsedBlock = maxUsedBlock;
-      txd.lastFailedBlock.clear();
-
-      if (!keptByBlock && !makeRoomFor(txd)) {
-        logger(INFO) << "Pool is full, transaction is not better than those already here: " << id;
-        tvc.m_verification_failed = false;
-        tvc.m_should_be_relayed = false;
-        tvc.m_added_to_pool = false;
-        return true;
-      }
-
-      const auto receiveTime = txd.receiveTime;
-      auto txd_p = m_transactions.insert(std::move(txd));
-      if (!(txd_p.second)) {
-        logger(ERROR, BRIGHT_RED) << "transaction already exists at inserting in memory pool";
-        return false;
-      }
-      m_totalBlobSize += blobSize;
-      m_paymentIdIndex.add(tx);
-      m_timestampIndex.add(receiveTime, id);
-
-      if (ttl.ttl != 0) {
-        m_ttlIndex.emplace(std::make_pair(id, ttl.ttl));
-      }
-    }
-
-    tvc.m_added_to_pool = true;
-    tvc.m_should_be_relayed = !keptByBlock && (fee > 0 || isFusionTransaction || ttl.ttl != 0);
-    tvc.m_verification_failed = true;
-
-    if (!addTransactionInputs(id, tx, keptByBlock))
-      return false;
-
-    tvc.m_verification_failed = false;
-    //succeed
-    return true;
+    victims.push_back(it->id);
+    --count;
+    bytes -= it->blobSize;
   }
-
-  // --------------------------------
-
-  bool tx_memory_pool::add_tx(const Transaction &tx, tx_verification_context& tvc, bool keeped_by_block) {
-    Crypto::Hash h = NULL_HASH;
-    size_t blobSize = 0;
-    getObjectHash(tx, h, blobSize);
-    return add_tx(tx, h, blobSize, tvc, keeped_by_block);
-  }
-  // --------------------------------
-
-  bool tx_memory_pool::take_tx(const Crypto::Hash &id, Transaction &tx, size_t& blobSize, uint64_t& fee) {
-    std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
-    auto it = m_transactions.find(id);
-    if (it == m_transactions.end()) {
-      return false;
-    }
-
-    auto& txd = *it;
-
-    tx = txd.tx;
-    blobSize = txd.blobSize;
-    fee = txd.fee;
-
-    removeTransaction(it);
-    return true;
-  }
-  // --------------------------------
-
-  size_t tx_memory_pool::get_transactions_count() const {
-    std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
-    return m_transactions.size();
-  }
-  // --------------------------------
-
-  void tx_memory_pool::get_transactions(std::list<Transaction>& txs) const {
-    std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
-    for (const auto& tx_vt : m_transactions) {
-      txs.push_back(tx_vt.tx);
-    }
-  }
-  // --------------------------------
-
-  void tx_memory_pool::get_difference(const std::vector<Crypto::Hash>& known_tx_ids, std::vector<Crypto::Hash>& new_tx_ids, std::vector<Crypto::Hash>& deleted_tx_ids) const {
-    std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
-    std::unordered_set<Crypto::Hash> ready_tx_ids;
-    for (const auto& tx : m_transactions) {
-      TransactionCheckInfo checkInfo(tx);
-      if (is_transaction_ready_to_go(tx.tx, checkInfo)) {
-        ready_tx_ids.insert(tx.id);
-      }
-    }
-
-    std::unordered_set<Crypto::Hash> known_set(known_tx_ids.begin(), known_tx_ids.end());
-    for (auto it = ready_tx_ids.begin(), e = ready_tx_ids.end(); it != e;) {
-      auto known_it = known_set.find(*it);
-      if (known_it != known_set.end()) {
-        known_set.erase(known_it);
-        it = ready_tx_ids.erase(it);
-      }
-      else {
-        ++it;
-      }
-    }
-
-    new_tx_ids.assign(ready_tx_ids.begin(), ready_tx_ids.end());
-    deleted_tx_ids.assign(known_set.begin(), known_set.end());
-  }
-  // --------------------------------
-
-  bool tx_memory_pool::on_blockchain_inc(uint64_t new_block_height, const Crypto::Hash& top_block_id) {
-    return true;
-  }
-  // --------------------------------
-
-  bool tx_memory_pool::on_blockchain_dec(uint64_t new_block_height, const Crypto::Hash& top_block_id) {
-    return true;
-  }
-  // --------------------------------
-
-  bool tx_memory_pool::have_tx(const Crypto::Hash &id) const {
-    std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
-    if (m_transactions.count(id)) {
-      return true;
-    }
+  if (!fits()) {
     return false;
   }
-  // --------------------------------
 
-  void tx_memory_pool::lock() const {
-    m_transactions_lock.lock();
+  for (const Crypto::Hash& victim : victims) {
+    logger(DEBUGGING) << "Tx " << victim << " removed from full tx pool";
+    remove(m_transactions.find(victim));
   }
-  // --------------------------------
+  return true;
+}
 
-  void tx_memory_pool::unlock() const {
-    m_transactions_lock.unlock();
+void tx_memory_pool::on_idle() {
+  if (m_timeProvider.now() - m_lastCleaning > CLEANING_INTERVAL) {
+    removeExpired();
+    m_lastCleaning = m_timeProvider.now();
   }
+}
 
-  std::unique_lock<std::recursive_mutex> tx_memory_pool::obtainGuard() const {
-    return std::unique_lock<std::recursive_mutex>(m_transactions_lock);
-  }
+bool tx_memory_pool::removeExpired() {
+  bool isRemoved = false;
+  {
+    const Lock lock(m_lock);
+    const uint64_t now = m_timeProvider.now();
+    std::erase_if(m_recentlyDeleted, [&](const auto& item) {
+      return now - item.second > m_currency.numberOfPeriodsToForgetTxDeletedFromPool() * m_currency.mempoolTxLiveTime();
+    });
 
-  // --------------------------------
-
-  bool tx_memory_pool::is_transaction_ready_to_go(const Transaction& tx, TransactionCheckInfo& txd) const {
-
-    if (!m_validator.checkTransactionInputs(tx, txd.maxUsedBlock, txd.lastFailedBlock))
-      return false;
-
-    //if we here, transaction seems valid, but, anyway, check for key_images collisions with blockchain, just to be sure
-    if (m_validator.haveSpentKeyImages(tx))
-      return false;
-
-    //transaction is ok.
-    return true;
-  }
-  // --------------------------------
-
-  std::string tx_memory_pool::print_pool(bool short_format) const {
-    std::stringstream ss;
-    std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
-    for (const auto& txd : m_fee_index) {
-      ss << "id: " << txd.id << std::endl;
-      
-      if (!short_format) {
-        ss << storeToJson(txd.tx) << std::endl;
-      }
-
-      ss << "blobSize: " << txd.blobSize << std::endl
-        << "fee: " << m_currency.formatAmount(txd.fee) << std::endl
-        << "keptByBlock: " << (txd.keptByBlock ? 'T' : 'F') << std::endl
-        << "max_used_block_height: " << txd.maxUsedBlock.height << std::endl
-        << "max_used_block_id: " << txd.maxUsedBlock.id << std::endl
-        << "last_failed_height: " << txd.lastFailedBlock.height << std::endl
-        << "last_failed_id: " << txd.lastFailedBlock.id << std::endl
-        << "received: " << std::ctime(&txd.receiveTime);
-      
-      auto ttlIt = m_ttlIndex.find(txd.id);
-      if (ttlIt != m_ttlIndex.end()) {
-        // ctime() returns string that ends with new line
-        ss << "TTL: " << std::ctime(reinterpret_cast<const time_t*>(&ttlIt->second));
-      }
-
-      ss << std::endl;
-    }
-
-    return ss.str();
-  }
-  // --------------------------------
-
-  bool tx_memory_pool::fill_block_template(Block& bl, size_t median_size, size_t maxCumulativeSize,
-                                           uint64_t already_generated_coins, size_t& total_size, uint64_t& fee) {
-    std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
-
-    total_size = 0;
-    fee = 0;
-
-    size_t max_total_size = (125 * median_size) / 100 - m_currency.minerTxBlobReservedSize();
-    max_total_size = std::min(max_total_size, maxCumulativeSize);
-
-    BlockTemplate blockTemplate;
-
-    for (auto it = m_fee_index.rbegin(); it != m_fee_index.rend() && it->fee == 0; ++it) {
-      const auto& txd = *it;
-
-      if (m_ttlIndex.count(txd.id) > 0) {
+    for (auto it = m_transactions.begin(); it != m_transactions.end();) {
+      const uint64_t age = now - it->receiveTime;
+      const auto ttl = m_ttlIndex.find(it->id);
+      const bool isOld = age > (it->keptByBlock ? m_currency.mempoolTxFromAltBlockLiveTime() : m_currency.mempoolTxLiveTime());
+      const bool isExpired = isOld || (ttl != m_ttlIndex.end() && ttl->second <= now);
+      // Its coins have been spent in a block by another transaction, or by this one while the pool was lying in the file
+      const bool isSpent = !it->keptByBlock && m_validator.haveSpentKeyImages(it->tx);
+      if (!isExpired && !isSpent) {
+        ++it;
         continue;
       }
-
-      if (m_currency.fusionTxMaxSize() < total_size + txd.blobSize) {
-        continue;
+      logger(TRACE) << "Tx " << it->id << " removed from tx pool, " << (isSpent ? "its coins have been spent" : "it is too old") << ", age: " << age;
+      if (isExpired) {
+        m_recentlyDeleted.emplace(it->id, now);
       }
-
-      TransactionCheckInfo checkInfo(txd);
-      if (is_transaction_ready_to_go(txd.tx, checkInfo) && blockTemplate.addTransaction(txd.id, txd.tx)) {
-        total_size += txd.blobSize;
-      }
+      it = remove(it);
+      isRemoved = true;
     }
-
-    for (auto i = m_fee_index.begin(); i != m_fee_index.end(); ++i) {
-      const auto& txd = *i;
-
-      if (m_ttlIndex.count(txd.id) > 0) {
-        continue;
-      }
-
-      size_t blockSizeLimit = (txd.fee == 0) ? median_size : max_total_size;
-      if (blockSizeLimit < total_size + txd.blobSize) {
-        continue;
-      }
-
-      TransactionCheckInfo checkInfo(txd);
-      bool ready = is_transaction_ready_to_go(txd.tx, checkInfo);
-
-      // update item state
-      m_fee_index.modify(i, [&checkInfo](TransactionCheckInfo& item) {
-        item = checkInfo;
-      });
-
-      if (ready && blockTemplate.addTransaction(txd.id, txd.tx)) {
-        total_size += txd.blobSize;
-        fee += txd.fee;
-      }
-    }
-
-    bl.transactionHashes = blockTemplate.getTransactions();
-    return true;
-  }
-  // --------------------------------
-
-  bool tx_memory_pool::init(const std::string& config_folder) {
-    std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
-
-    m_config_folder = config_folder;
-    std::string state_file_path = config_folder + "/" + m_currency.txPoolFileName();
-    std::error_code ec;
-    if (!std::filesystem::exists(state_file_path, ec)) {
-      return true;
-    }
-
-    if (!loadFromBinaryFile(*this, state_file_path)) {
-      logger(ERROR) << "Failed to load memory pool from file " << state_file_path;
-
-      m_transactions.clear();
-      m_totalBlobSize = 0;
-      m_spent_key_images.clear();
-      m_spentOutputs.clear();
-
-      m_paymentIdIndex.clear();
-      m_timestampIndex.clear();
-      m_ttlIndex.clear();
-    } else {
-      buildIndices();
-    }
-
-    removeExpiredTransactions();
-
-    // Ignore deserialization error
-    return true;
-  }
-  // --------------------------------
-
-  bool tx_memory_pool::deinit() {
-    if (!Tools::create_directories_if_necessary(m_config_folder)) {
-      logger(INFO) << "Failed to create data directory: " << m_config_folder;
-      return false;
-    }
-
-    std::string state_file_path = m_config_folder + "/" + m_currency.txPoolFileName();
-
-    if (!storeToBinaryFile(*this, state_file_path)) {
-      logger(INFO) << "Failed to serialize memory pool to file " << state_file_path;
-    }
-
-    m_paymentIdIndex.clear();
-    m_timestampIndex.clear();
-    m_ttlIndex.clear();
-    
-    return true;
   }
 
-#define CURRENT_MEMPOOL_ARCHIVE_VER 1
-
-  void serialize(CryptoNote::tx_memory_pool::TransactionDetails& td, ISerializer& s) {
-    s(td.id, "id");
-    s(td.blobSize, "blobSize");
-    s(td.fee, "fee");
-    s(td.tx, "tx");
-    s(td.maxUsedBlock.height, "maxUsedBlock.height");
-    s(td.maxUsedBlock.id, "maxUsedBlock.id");
-    s(td.lastFailedBlock.height, "lastFailedBlock.height");
-    s(td.lastFailedBlock.id, "lastFailedBlock.id");
-    s(td.keptByBlock, "keptByBlock");
-    s(reinterpret_cast<uint64_t&>(td.receiveTime), "receiveTime");
+  if (isRemoved) {
+    m_observerManager.notify(&ITxPoolObserver::txDeletedFromPool);
   }
+  return isRemoved;
+}
 
-  // --------------------------------
+// --------------------------------------------------------------------------------------------------------------------
+// FOR A NEW BLOCK
+// --------------------------------------------------------------------------------------------------------------------
 
-  void tx_memory_pool::serialize(ISerializer& s) {
+bool tx_memory_pool::isReady(const TransactionDetails& details, TransactionCheckInfo& info) const {
+  return m_validator.checkTransactionInputs(details.tx, info.maxUsedBlock, info.lastFailedBlock) && !m_validator.haveSpentKeyImages(details.tx);
+}
 
-    uint8_t version = CURRENT_MEMPOOL_ARCHIVE_VER;
+bool tx_memory_pool::fill_block_template(Block& block, size_t medianSize, size_t maxCumulativeSize, uint64_t, size_t& totalSize, uint64_t& fee) {
+  const Lock lock(m_lock);
+  const size_t sizeLimit = std::min(125 * medianSize / 100 - m_currency.minerTxBlobReservedSize(), maxCumulativeSize);
+  totalSize = 0;
+  fee = 0;
+  SpentInBlock spent;
+  block.transactionHashes.clear();
 
-    s(version, "version");
-
-    if (version != CURRENT_MEMPOOL_ARCHIVE_VER) {
+  auto& byProfit = m_transactions.get<ByProfit>();
+  const auto tryAdd = [&](auto place, size_t limit) {
+    // A transaction with a time to live may expire before the block is found
+    if (m_ttlIndex.count(place->id) != 0 || totalSize + place->blobSize > limit) {
       return;
     }
-
-    std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
-
-    if (s.type() == ISerializer::INPUT) {
-      m_transactions.clear();
-      readSequence<TransactionDetails>(std::inserter(m_transactions, m_transactions.end()), "transactions", s);
-    } else {
-      writeSequence<TransactionDetails>(m_transactions.begin(), m_transactions.end(), "transactions", s);
+    TransactionCheckInfo info(*place);
+    const bool isGood = isReady(*place, info);
+    byProfit.modify(place, [&](TransactionCheckInfo& kept) { kept = info; });
+    if (isGood && spent.add(place->tx)) {
+      block.transactionHashes.push_back(place->id);
+      totalSize += place->blobSize;
+      fee += place->fee;
     }
+  };
 
-    KV_MEMBER(m_spent_key_images);
-    KV_MEMBER(m_spentOutputs);
-    KV_MEMBER(m_recentlyDeletedTransactions);
+  // Those that gather small coins together pay nothing and are useful for everybody: they have a share of the block
+  for (auto it = byProfit.end(); it != byProfit.begin();) {
+    --it;
+    if (it->fee != 0) {
+      break;
+    }
+    tryAdd(it, m_currency.fusionTxMaxSize());
   }
-
-  // --------------------------------
-
-  void tx_memory_pool::on_idle() {
-    m_txCheckInterval.call([this](){ return removeExpiredTransactions(); });
+  for (auto it = byProfit.begin(); it != byProfit.end(); ++it) {
+    tryAdd(it, it->fee == 0 ? medianSize : sizeLimit);
   }
+  return true;
+}
 
-  // --------------------------------
+// --------------------------------------------------------------------------------------------------------------------
+// QUESTIONS
+// --------------------------------------------------------------------------------------------------------------------
 
-  bool tx_memory_pool::removeExpiredTransactions() {
-    bool somethingRemoved = false;
-    {
-      std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
+bool tx_memory_pool::have_tx(const Crypto::Hash& id) const {
+  const Lock lock(m_lock);
+  return m_transactions.count(id) != 0;
+}
 
-      uint64_t now = m_timeProvider.now();
+size_t tx_memory_pool::get_transactions_count() const {
+  const Lock lock(m_lock);
+  return m_transactions.size();
+}
 
-      for (auto it = m_recentlyDeletedTransactions.begin(); it != m_recentlyDeletedTransactions.end();) {
-        uint64_t elapsedTimeSinceDeletion = now - it->second;
-        if (elapsedTimeSinceDeletion > m_currency.numberOfPeriodsToForgetTxDeletedFromPool() * m_currency.mempoolTxLiveTime()) {
-          it = m_recentlyDeletedTransactions.erase(it);
-        } else {
-          ++it;
-        }
-      }
-
-      for (auto it = m_transactions.begin(); it != m_transactions.end();) {
-        uint64_t txAge = now - it->receiveTime;
-        bool remove = txAge > (it->keptByBlock ? m_currency.mempoolTxFromAltBlockLiveTime() : m_currency.mempoolTxLiveTime());
-
-        auto ttlIt = m_ttlIndex.find(it->id);
-        bool ttlExpired = (ttlIt != m_ttlIndex.end() && ttlIt->second <= now);
-
-        if (remove || ttlExpired) {
-          if (ttlExpired) {
-            logger(TRACE) << "Tx " << it->id << " removed from tx pool due to expired TTL, TTL : " << ttlIt->second;
-          } else {
-            logger(TRACE) << "Tx " << it->id << " removed from tx pool due to outdated, age: " << txAge;
-          }
-
-          m_recentlyDeletedTransactions.emplace(it->id, now);
-          it = removeTransaction(it);
-          somethingRemoved = true;
-        } else {
-          ++it;
-        }
-      }
-    }
-
-    if (somethingRemoved) {
-      m_observerManager.notify(&ITxPoolObserver::txDeletedFromPool);
-    }
-
-    return true;
+void tx_memory_pool::get_transactions(std::list<Transaction>& txs) const {
+  const Lock lock(m_lock);
+  for (const TransactionDetails& details : m_transactions) {
+    txs.push_back(details.tx);
   }
+}
 
-  // Frees the place by dropping the least profitable transactions, but only for a more profitable newcomer:
-  // otherwise a flood of the cheapest ones would push out everybody else.
-  bool tx_memory_pool::makeRoomFor(const TransactionDetails& txd) {
-    const auto fits = [&](size_t count, size_t bytes) {
-      return count < parameters::MEMPOOL_TX_COUNT_LIMIT && bytes + txd.blobSize <= parameters::MEMPOOL_TX_BYTES_LIMIT;
-    };
-
-    size_t count = m_transactions.size();
-    size_t bytes = m_totalBlobSize;
-    if (fits(count, bytes)) {
-      return true;
+void tx_memory_pool::get_difference(const std::vector<Crypto::Hash>& known, std::vector<Crypto::Hash>& added, std::vector<Crypto::Hash>& deleted) const {
+  const Lock lock(m_lock);
+  std::unordered_set<Crypto::Hash> gone(known.begin(), known.end());
+  added.clear();
+  for (const TransactionDetails& details : m_transactions) {
+    TransactionCheckInfo info(details);
+    if (isReady(details, info) && gone.erase(details.id) == 0) {
+      added.push_back(details.id);
     }
-
-    const TransactionPriorityComparator better;
-    std::vector<Crypto::Hash> victims;
-    for (auto it = m_fee_index.rbegin(); it != m_fee_index.rend() && !fits(count, bytes); ++it) {
-      if (it->keptByBlock) {
-        continue;
-      }
-
-      if (!better(txd, *it)) {
-        return false;
-      }
-
-      victims.push_back(it->id);
-      --count;
-      bytes -= it->blobSize;
-    }
-
-    if (!fits(count, bytes)) {
-      return false;
-    }
-
-    for (const auto& victim : victims) {
-      logger(DEBUGGING) << "Tx " << victim << " removed from full tx pool";
-      removeTransaction(m_transactions.find(victim));
-    }
-
-    return true;
   }
+  deleted.assign(gone.begin(), gone.end());
+}
 
-  tx_memory_pool::tx_container_t::iterator tx_memory_pool::removeTransaction(tx_memory_pool::tx_container_t::iterator i) {
-    m_totalBlobSize -= i->blobSize;
-    removeTransactionInputs(i->id, i->tx, i->keptByBlock);
-    m_paymentIdIndex.remove(i->tx);
-    m_timestampIndex.remove(i->receiveTime, i->id);
-    m_ttlIndex.erase(i->id);
-    return m_transactions.erase(i);
-  }
+bool tx_memory_pool::getTransactionIdsByPaymentId(const Crypto::Hash& paymentId, std::vector<Crypto::Hash>& transactionIds) {
+  const Lock lock(m_lock);
+  return m_paymentIdIndex.find(paymentId, transactionIds);
+}
 
-  bool tx_memory_pool::removeTransactionInputs(const Crypto::Hash& tx_id, const Transaction& tx, bool keptByBlock) {
-    for (const auto& in : tx.inputs) {
-      if (in.type() == typeid(KeyInput)) {
-        const auto& txin = std::get<KeyInput>(in);
-        auto it = m_spent_key_images.find(txin.keyImage);
-        if (!(it != m_spent_key_images.end())) { logger(ERROR, BRIGHT_RED) << "failed to find transaction input in key images. img=" << txin.keyImage << std::endl
-          << "transaction id = " << tx_id; return false; }
-        std::unordered_set<Crypto::Hash>& key_image_set = it->second;
-        if (!(!key_image_set.empty())) { logger(ERROR, BRIGHT_RED) << "empty key_image set, img=" << txin.keyImage << std::endl
-          << "transaction id = " << tx_id; return false; }
+bool tx_memory_pool::getTransactionIdsByTimestamp(uint64_t timestampBegin, uint64_t timestampEnd, uint32_t limit, std::vector<Crypto::Hash>& hashes, uint64_t& count) {
+  const Lock lock(m_lock);
+  return m_timestampIndex.find(timestampBegin, timestampEnd, limit, hashes, count);
+}
 
-        auto it_in_set = key_image_set.find(tx_id);
-        if (!(it_in_set != key_image_set.end())) { logger(ERROR, BRIGHT_RED) << "transaction id not found in key_image set, img=" << txin.keyImage << std::endl
-          << "transaction id = " << tx_id; return false; }
-        key_image_set.erase(it_in_set);
-        if (key_image_set.empty()) {
-          //it is now empty hash container for this key_image
-          m_spent_key_images.erase(it);
-        }
-      } else if (in.type() == typeid(MultisignatureInput)) {
-        if (!keptByBlock) {
-          const auto& msig = std::get<MultisignatureInput>(in);
-          auto output = GlobalOutput(msig.amount, msig.outputIndex);
-          assert(m_spentOutputs.count(output));
-          m_spentOutputs.erase(output);
-        }
-      }
+std::string tx_memory_pool::print_pool(bool isShort) const {
+  const Lock lock(m_lock);
+  std::ostringstream text;
+  for (const TransactionDetails& details : m_transactions.get<ByProfit>()) {
+    text << "id: " << details.id << '\n';
+    if (!isShort) {
+      text << storeToJson(details.tx) << '\n';
     }
-
-    return true;
-  }
-
-  // --------------------------------
-
-  bool tx_memory_pool::addTransactionInputs(const Crypto::Hash& id, const Transaction& tx, bool keptByBlock) {
-    // should not fail
-    for (const auto& in : tx.inputs) {
-      if (in.type() == typeid(KeyInput)) {
-        const auto& txin = std::get<KeyInput>(in);
-        std::unordered_set<Crypto::Hash>& kei_image_set = m_spent_key_images[txin.keyImage];
-        if (!(keptByBlock || kei_image_set.size() == 0)) {
-          logger(ERROR, BRIGHT_RED)
-              << "internal error: keptByBlock=" << keptByBlock
-              << ",  kei_image_set.size()=" << kei_image_set.size() << ENDL
-              << "txin.keyImage=" << txin.keyImage << ENDL << "tx_id=" << id;
-          return false;
-        }
-        auto ins_res = kei_image_set.insert(id);
-        if (!(ins_res.second)) {
-          logger(ERROR, BRIGHT_RED) << "internal error: try to insert duplicate iterator in key_image set";
-          return false;
-        }
-      } else if (in.type() == typeid(MultisignatureInput)) {
-        if (!keptByBlock) {
-          const auto& msig = std::get<MultisignatureInput>(in);
-          auto r = m_spentOutputs.insert(GlobalOutput(msig.amount, msig.outputIndex));
-          (void)r;
-          assert(r.second);
-        }
-      }
+    text << "blobSize: " << details.blobSize
+         << "\nfee: " << m_currency.formatAmount(details.fee)
+         << "\nkeptByBlock: " << (details.keptByBlock ? 'T' : 'F')
+         << "\nmax_used_block_height: " << details.maxUsedBlock.height
+         << "\nmax_used_block_id: " << details.maxUsedBlock.id
+         << "\nlast_failed_height: " << details.lastFailedBlock.height
+         << "\nlast_failed_id: " << details.lastFailedBlock.id
+         << "\nreceived: " << timeText(details.receiveTime) << '\n';
+    const auto ttl = m_ttlIndex.find(details.id);
+    if (ttl != m_ttlIndex.end()) {
+      text << "TTL: " << timeText(ttl->second) << '\n';
     }
-
-    return true;
+    text << '\n';
   }
+  return text.str();
+}
 
-  // --------------------------------
+// --------------------------------------------------------------------------------------------------------------------
+// THE FILE
+// --------------------------------------------------------------------------------------------------------------------
 
-  bool tx_memory_pool::haveSpentInputs(const Transaction& tx) const {
-    for (const auto& in : tx.inputs) {
-      if (in.type() == typeid(KeyInput)) {
-        const auto& tokey_in = std::get<KeyInput>(in);
-        if (m_spent_key_images.count(tokey_in.keyImage)) {
-          return true;
-        }
-      } else if (in.type() == typeid(MultisignatureInput)) {
-        const auto& msig = std::get<MultisignatureInput>(in);
-        if (m_spentOutputs.count(GlobalOutput(msig.amount, msig.outputIndex))) {
-          return true;
-        }
-      }
-    }
+bool tx_memory_pool::init(const std::string& folder) {
+  const Lock lock(m_lock);
+  m_folder = folder;
+  const std::string file = folder + "/" + m_currency.txPoolFileName();
+  std::error_code ignored;
+  if (std::filesystem::exists(file, ignored) && !loadFromBinaryFile(*this, file)) {
+    // Not a disaster: the neighbours will tell about the transactions again
+    logger(ERROR) << "Failed to load memory pool from file " << file;
+    clear();
+  }
+  return true;
+}
+
+bool tx_memory_pool::deinit() {
+  const Lock lock(m_lock);
+  if (!Tools::create_directories_if_necessary(m_folder)) {
+    logger(INFO) << "Failed to create data directory: " << m_folder;
     return false;
   }
+  const std::string file = m_folder + "/" + m_currency.txPoolFileName();
+  if (!storeToBinaryFile(*this, file)) {
+    logger(INFO) << "Failed to serialize memory pool to file " << file;
+  }
+  return true;
+}
 
-  bool tx_memory_pool::addObserver(ITxPoolObserver* observer) {
-    return m_observerManager.add(observer);
+void tx_memory_pool::clear() {
+  m_transactions.clear();
+  m_totalBlobSize = 0;
+  m_keyImages.clear();
+  m_spentOutputs.clear();
+  m_paymentIdIndex.clear();
+  m_timestampIndex.clear();
+  m_ttlIndex.clear();
+  m_recentlyDeleted.clear();
+}
+
+void serialize(tx_memory_pool::TransactionDetails& details, ISerializer& s) {
+  s(details.id, "id");
+  s(details.blobSize, "blobSize");
+  s(details.fee, "fee");
+  s(details.tx, "tx");
+  s(details.maxUsedBlock.height, "maxUsedBlock.height");
+  s(details.maxUsedBlock.id, "maxUsedBlock.id");
+  s(details.lastFailedBlock.height, "lastFailedBlock.height");
+  s(details.lastFailedBlock.id, "lastFailedBlock.id");
+  s(details.keptByBlock, "keptByBlock");
+  uint64_t receiveTime = static_cast<uint64_t>(details.receiveTime);
+  s(receiveTime, "receiveTime");
+  details.receiveTime = static_cast<time_t>(receiveTime);
+}
+
+void tx_memory_pool::serialize(ISerializer& s) {
+  uint8_t version = FILE_VERSION;
+  s(version, "version");
+  if (version != FILE_VERSION) {
+    return;
   }
 
-  bool tx_memory_pool::removeObserver(ITxPoolObserver* observer) {
-    return m_observerManager.remove(observer);
-  }
-
-  void tx_memory_pool::buildIndices() {
-    std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
-    m_totalBlobSize = 0;
-    for (auto it = m_transactions.begin(); it != m_transactions.end(); it++) {
-      m_totalBlobSize += it->blobSize;
-      m_paymentIdIndex.add(it->tx);
-      m_timestampIndex.add(it->receiveTime, it->id);
-
-      std::vector<TransactionExtraField> txExtraFields;
-      parseTransactionExtra(it->tx.extra, txExtraFields);
-      TransactionExtraTTL ttl;
-      if (findTransactionExtraFieldByType(txExtraFields, ttl)) {
-        if (ttl.ttl != 0) {
-          m_ttlIndex.emplace(std::make_pair(it->id, ttl.ttl));
-        }
-      }
+  const Lock lock(m_lock);
+  if (s.type() == ISerializer::OUTPUT) {
+    writeSequence<TransactionDetails>(m_transactions.begin(), m_transactions.end(), "transactions", s);
+    s(m_keyImages, "m_spent_key_images");
+    s(m_spentOutputs, "m_spentOutputs");
+  } else {
+    clear();
+    std::vector<TransactionDetails> transactions;
+    readSequence<TransactionDetails>(std::back_inserter(transactions), "transactions", s);
+    for (TransactionDetails& details : transactions) {
+      insert(std::move(details));
     }
+    // They are made anew above, but they are in the file
+    decltype(m_keyImages) keyImages;
+    s(keyImages, "m_spent_key_images");
+    decltype(m_spentOutputs) spentOutputs;
+    s(spentOutputs, "m_spentOutputs");
   }
+  s(m_recentlyDeleted, "m_recentlyDeletedTransactions");
+}
 
-  bool tx_memory_pool::getTransactionIdsByPaymentId(const Crypto::Hash& paymentId, std::vector<Crypto::Hash>& transactionIds) {
-    std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
-    return m_paymentIdIndex.find(paymentId, transactionIds);
-  }
-
-  bool tx_memory_pool::getTransactionIdsByTimestamp(uint64_t timestampBegin, uint64_t timestampEnd, uint32_t transactionsNumberLimit, std::vector<Crypto::Hash>& hashes, uint64_t& transactionsNumberWithinTimestamps) {
-    std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
-    return m_timestampIndex.find(timestampBegin, timestampEnd, transactionsNumberLimit, hashes, transactionsNumberWithinTimestamps);
-  }
 }

@@ -18,7 +18,7 @@ JsonInputValueSerializer::JsonInputValueSerializer(const Common::JsonValue& valu
     throw std::runtime_error("Serializer doesn't support this type of serialization: Object expected.");
   }
 
-  chain.push_back(&value);
+  levels.push_back({&value, 0});
 }
 
 JsonInputValueSerializer::JsonInputValueSerializer(Common::JsonValue&& value) : value(std::move(value)) {
@@ -26,7 +26,7 @@ JsonInputValueSerializer::JsonInputValueSerializer(Common::JsonValue&& value) : 
     throw std::runtime_error("Serializer doesn't support this type of serialization: Object expected.");
   }
 
-  chain.push_back(&this->value);
+  levels.push_back({&this->value, 0});
 }
 
 JsonInputValueSerializer::~JsonInputValueSerializer() {
@@ -37,50 +37,37 @@ ISerializer::SerializerType JsonInputValueSerializer::type() const {
 }
 
 bool JsonInputValueSerializer::beginObject(Common::StringView name) {
-  const JsonValue* parent = chain.back();
-
-  if (parent->isArray()) {
-    const JsonValue& v = (*parent)[idxs.back()++];
-    chain.push_back(&v);
-    return true;
+  const JsonValue* found = getValue(name);
+  if (found == nullptr) {
+    return false;
   }
-
-  if (parent->contains(std::string(name))) {
-    const JsonValue& v = (*parent)(std::string(name));
-    chain.push_back(&v);
-    return true;
+  if (!found->isObject()) {
+    throw std::runtime_error("Object expected: " + std::string(name));
   }
-
-  return false;
+  levels.push_back({found, 0});
+  return true;
 }
 
 void JsonInputValueSerializer::endObject() {
-  assert(!chain.empty());
-  chain.pop_back();
+  levels.pop_back();
 }
 
 bool JsonInputValueSerializer::beginArray(size_t& size, Common::StringView name) {
-  const JsonValue* parent = chain.back();
-  std::string strName(name);
-
-  if (parent->contains(strName)) {
-    const JsonValue& arr = (*parent)(strName);
-    size = arr.size();
-    chain.push_back(&arr);
-    idxs.push_back(0);
-    return true;
+  const JsonValue* found = getValue(name);
+  if (found == nullptr) {
+    size = 0;
+    return false;
   }
- 
-  size = 0;
-  return false;
+  if (!found->isArray()) {
+    throw std::runtime_error("Array expected: " + std::string(name));
+  }
+  size = found->size();
+  levels.push_back({found, 0});
+  return true;
 }
 
 void JsonInputValueSerializer::endArray() {
-  assert(!chain.empty());
-  assert(!idxs.empty());
-
-  chain.pop_back();
-  idxs.pop_back();
+  levels.pop_back();
 }
 
 bool JsonInputValueSerializer::operator()(uint16_t& value, Common::StringView name) {
@@ -139,7 +126,9 @@ bool JsonInputValueSerializer::binary(void* value, size_t size, Common::StringVi
     return false;
   }
 
-  Common::fromHex(ptr->getString(), value, size);
+  if (Common::fromHex(ptr->getString(), value, size) != size) {
+    throw std::runtime_error("Wrong size of " + std::string(name.getData(), name.getSize()));
+  }
   return true;
 }
 
@@ -156,11 +145,10 @@ bool JsonInputValueSerializer::binary(std::string& value, Common::StringView nam
 }
 
 const JsonValue* JsonInputValueSerializer::getValue(Common::StringView name) {
-  const JsonValue& val = *chain.back();
-  if (val.isArray()) {
-    return &val[idxs.back()++];
+  Level& level = levels.back();
+  if (level.value->isArray()) {
+    return level.next < level.value->size() ? &(*level.value)[level.next++] : nullptr;
   }
-
-  std::string strName(name);
-  return val.contains(strName) ? &val(strName) : nullptr;
+  const std::string key(name);
+  return level.value->contains(key) ? &(*level.value)(key) : nullptr;
 }

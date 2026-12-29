@@ -8,6 +8,7 @@
 #include <future>
 
 #include "Common/SignalHandler.h"
+#include "Common/Util.h"
 #include "InProcessNode/InProcessNode.h"
 #include "Logging/LoggerRef.h"
 #include "PaymentGate/PaymentServiceJsonRpcServer.h"

@@ -567,8 +567,9 @@ bool Blockchain::loadTransactions(const Block& block, std::vector<Transaction>& 
 
 void Blockchain::saveTransactions(const std::vector<Transaction>& transactions) {
   for (auto tx = transactions.rbegin(); tx != transactions.rend(); ++tx) {
+    // After a crash the pool may be older than the chain and still have what is in the block
     tx_verification_context context{};
-    if (!m_tx_pool.add_tx(*tx, context, true)) {
+    if (!m_tx_pool.have_tx(getObjectHash(*tx)) && !m_tx_pool.add_tx(*tx, context, true)) {
       throw std::runtime_error("Failed to return a transaction to the pool");
     }
   }

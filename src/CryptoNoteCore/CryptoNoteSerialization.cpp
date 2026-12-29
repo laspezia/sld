@@ -118,10 +118,18 @@ bool serializeVarintVector(std::vector<uint32_t>& vector, CryptoNote::ISerialize
     return false;
   }
 
-  vector.resize(size);
-
-  for (size_t i = 0; i < size; ++i) {
-    serializer(vector[i], "");
+  if (serializer.type() == CryptoNote::ISerializer::INPUT) {
+    // The size is only a promise: a transaction of ten bytes could make the node take gigabytes
+    vector.clear();
+    for (size_t i = 0; i < size; ++i) {
+      uint32_t value = 0;
+      serializer(value, "");
+      vector.push_back(value);
+    }
+  } else {
+    for (uint32_t value : vector) {
+      serializer(value, "");
+    }
   }
 
   serializer.endArray();

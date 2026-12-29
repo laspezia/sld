@@ -774,17 +774,13 @@ bool RpcServer::onGetBlocksDetailsByHashes(const COMMAND_RPC_GET_BLOCKS_DETAILS_
 bool RpcServer::on_get_transactions(const COMMAND_RPC_GET_TRANSACTIONS::request& req, COMMAND_RPC_GET_TRANSACTIONS::response& res) {
   std::vector<Hash> vh;
   for (const auto& tx_hex_str : req.txs_hashes) {
-    BinaryArray b;
-    if (!fromHex(tx_hex_str, b))
-    {
+    // A short one used to be read past its end, and the answer told what lies there
+    Hash hash;
+    if (!parse_hash256(tx_hex_str, hash)) {
       res.status = "Failed to parse hex representation of transaction hash";
       return true;
     }
-    if (b.size() != sizeof(Hash))
-    {
-      res.status = "Failed, size of data mismatch";
-    }
-    vh.push_back(*reinterpret_cast<const Hash*>(b.data()));
+    vh.push_back(hash);
   }
   std::list<Hash> missed_txs;
   std::list<Transaction> txs;

@@ -13,6 +13,7 @@
 
 #include "Common/SignalHandler.h"
 #include "Common/PathTools.h"
+#include "Common/Util.h"
 #include "crypto/hash.h"
 #include "CryptoNoteCore/Core.h"
 #include "CryptoNoteCore/CoreConfig.h"

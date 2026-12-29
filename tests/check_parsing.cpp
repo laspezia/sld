@@ -103,6 +103,46 @@ TEST("a declared size larger than the data does not allocate it") {
   CHECK(value.capacity() < 1024 * 1024);
 }
 
+// An array where an object should be, a number where an array should be: a stranger's greeting must not bring the node down.
+TEST("a wrong type inside a message is refused") {
+  struct Inner {
+    uint32_t number = 0;
+    std::vector<uint32_t> list;
+    void serialize(ISerializer& s) {
+      s(number, "number");
+      s(list, "list");
+    }
+  };
+  struct Outer {
+    Inner inner;
+    void serialize(ISerializer& s) { s(inner, "inner"); }
+  };
+  struct ArrayInstead {
+    std::vector<uint32_t> inner{1, 2, 3};
+    void serialize(ISerializer& s) { s(inner, "inner"); }
+  };
+  struct NumberInstead {
+    struct Wrong {
+      uint32_t number = 1;
+      uint32_t list = 5;
+      void serialize(ISerializer& s) {
+        s(number, "number");
+        s(list, "list");
+      }
+    } inner;
+    void serialize(ISerializer& s) { s(inner, "inner"); }
+  };
+  Outer good;
+  good.inner.number = 7;
+  good.inner.list = {1, 2};
+  Outer read;
+  CHECK(LevinProtocol::decode(LevinProtocol::encode(good), read) && read.inner.number == 7 && read.inner.list == good.inner.list);
+  ArrayInstead array;
+  CHECK(!LevinProtocol::decode(LevinProtocol::encode(array), read));
+  NumberInstead number;
+  CHECK(!LevinProtocol::decode(LevinProtocol::encode(number), read));
+}
+
 int main() {
   return check::run();
 }

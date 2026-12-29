@@ -33,6 +33,7 @@ namespace CryptoNote {
 namespace {
 
 constexpr size_t PEERS_TO_TELL = 250;
+constexpr size_t MAX_PINGS_BACK = 32;
 
 size_t messageLimit(uint32_t command, bool introduced) {
   if (!introduced) {
@@ -438,12 +439,7 @@ int NodeServer::handle_handshake(COMMAND_HANDSHAKE::request& arg, COMMAND_HANDSH
   }
   context.peerId = arg.node_data.peer_id;
 
-  if (context.peerId != m_peerId && try_ping(arg.node_data, context)) {
-    // Only an address that has answered may be told to others.
-    const NetworkAddress address{context.m_remote.ip, static_cast<uint16_t>(arg.node_data.my_port)};
-    m_peerlist.addWhite({address, context.peerId, static_cast<uint64_t>(time(nullptr))});
-    logger(TRACE) << context << "BACK PING SUCCESS, " << address << " added to whitelist";
-  }
+  pingBack(arg.node_data, context.m_remote.ip);
 
   rsp.peers = m_peerlist.tell(context.m_remote.ip, PEERS_TO_TELL);
   rsp.node_data = get_local_node_data();
@@ -485,12 +481,23 @@ bool NodeServer::handleTimedSyncResponse(const BinaryArray& in, P2pConnectionCon
   return m_payload_handler.process_payload_sync_data(rsp.payload_data, context, false);
 }
 
-bool NodeServer::try_ping(const basic_node_data& node_data, P2pConnectionContext& context) {
-  if (node_data.my_port == 0 || node_data.my_port > UINT16_MAX) {
-    return false;
+// Only an address that has answered may be told to others. Meanwhile the guest gets its answer: a node behind a router cannot be
+// reached, and it used to wait ten seconds for us to find that out.
+void NodeServer::pingBack(const basic_node_data& node, const System::IpAddress& ip) {
+  if (node.peer_id == m_peerId || node.my_port == 0 || node.my_port > UINT16_MAX || m_pingsBack >= MAX_PINGS_BACK) {
+    return;
   }
+  ++m_pingsBack;
+  m_workingContextGroup.spawn([this, node, address = NetworkAddress{ip, static_cast<uint16_t>(node.my_port)}] {
+    if (try_ping(node, address)) {
+      m_peerlist.addWhite({address, node.peer_id, static_cast<uint64_t>(time(nullptr))});
+      logger(TRACE) << "BACK PING SUCCESS, " << address << " added to whitelist";
+    }
+    --m_pingsBack;
+  });
+}
 
-  const NetworkAddress address{context.m_remote.ip, static_cast<uint16_t>(node_data.my_port)};
+bool NodeServer::try_ping(const basic_node_data& node, const NetworkAddress& address) {
   try {
     COMMAND_PING::request req;
     COMMAND_PING::response rsp;
@@ -501,17 +508,17 @@ bool NodeServer::try_ping(const basic_node_data& node_data, P2pConnectionContext
     });
     System::Context<> timeoutContext(m_dispatcher, [&] {
       System::Timer(m_dispatcher).sleep(std::chrono::milliseconds(P2P_DEFAULT_CONNECTION_TIMEOUT * 2));
-      logger(DEBUGGING) << context << "Back ping timed out " << address;
+      logger(DEBUGGING) << "Back ping timed out " << address;
       interrupt_object(pingContext);
     });
 
     pingContext.get();
-    if (!answered || rsp.status != COMMAND_PING::STATUS_OK || rsp.peer_id != node_data.peer_id) {
-      logger(DEBUGGING) << context << "Back ping of " << address << ": wrong answer";
+    if (!answered || rsp.status != COMMAND_PING::STATUS_OK || rsp.peer_id != node.peer_id) {
+      logger(DEBUGGING) << "Back ping of " << address << ": wrong answer";
       return false;
     }
   } catch (const std::exception& e) {
-    logger(DEBUGGING) << context << "Back ping of " << address << " failed: " << e.what();
+    logger(DEBUGGING) << "Back ping of " << address << " failed: " << e.what();
     return false;
   }
   return true;
