@@ -684,7 +684,7 @@ bool simple_wallet::print_paper_wallet_to_stream(bool _is_to_file, std::ostream&
 		bool success = try_seed(electrum_words,skeys);
 
 		_stream << std::endl << yellow <<  "Paper wallet ADDRESS is: " << lend << lend << std::endl << std::endl << grey; 	
-		_stream << m_wallet->getAddress()<< std::endl << lend << std::endl << grey; 
+		_stream << m_currency.accountAddressAsString(skeys.address) << std::endl << lend << std::endl << grey;
 		
 		print_keys_to_stream(skeys, "Paper wallet KEYS are: ", _is_to_file, _stream);
 
@@ -1125,7 +1125,7 @@ bool simple_wallet::init(const Common::ProgramOptions::variables_map& vm)
 					return false;
 				}
 				
-				if (!data.size() == sizeof(keys))
+				if (data.size() != sizeof(keys))
 				{
 					fail_msg_writer() << "data.size() != sizeof(keys)";
 					return false;

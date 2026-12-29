@@ -574,6 +574,57 @@ public:
 
 }
 
+TEST("an address made from a key sees what came before it and what came while the wallet was closed") {
+  Node node("restored");
+  Ready ready(node);
+  InProcessNode proxy(*node.node, ready);
+  std::promise<std::error_code> started;
+  proxy.init([&](std::error_code result) { started.set_value(result); });
+  require(!started.get_future().get(), "the node answers wallets");
+  System::Dispatcher dispatcher;
+  const auto settle = [&](auto condition) {
+    return wait([&] {
+      System::Timer(dispatcher).sleep(20ms);
+      return condition();
+    });
+  };
+
+  const AccountKeys funder = newAccount();
+  const std::vector<Coin> coins = enrich(node, funder);
+  const uint64_t fee = node.currency.minimumFee();
+  const uint64_t part = coins[0].amount - fee;
+  const KeyPair view = generateKeyPair();
+  const KeyPair spendKeys = generateKeyPair();
+  const AccountPublicAddress address{spendKeys.publicKey, view.publicKey};
+  // In several blocks, and the last one has nothing for us
+  const auto receive = [&](size_t from, size_t to) {
+    for (size_t i = from; i < to; ++i) {
+      require(node.send(pay(funder, coins[i], address, fee)).m_added_to_pool, "the payment is sent");
+      node.mine(funder.address);
+    }
+    node.mine(funder.address);
+  };
+  receive(0, 5);
+
+  std::stringstream file;
+  {
+    WalletGreen wallet(dispatcher, node.currency, proxy);
+    wallet.initializeWithViewKey(view.secretKey, "secret");
+    wallet.createAddress_WG(spendKeys.secretKey);
+    CHECK(settle([&] { return wallet.getActualBalance() + wallet.getPendingBalance() == 5 * part; }));
+    CHECK(wallet.getTransactionCount() == 5);
+    wallet.save_711WG(file, true, true);
+    wallet.shutdown();
+  }
+  receive(5, 12);
+  WalletGreen wallet(dispatcher, node.currency, proxy);
+  wallet.load(file, "secret");
+  CHECK(settle([&] { return wallet.getActualBalance() + wallet.getPendingBalance() == 12 * part; }));
+  CHECK(wallet.getTransactionCount() == 12);
+  wallet.shutdown();
+  proxy.shutdown();
+}
+
 TEST("a wallet stands the answers of a lying node and gets its money from an honest one") {
   Node node("liar");
   Ready ready(node);

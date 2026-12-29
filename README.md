@@ -93,7 +93,7 @@ be open in the firewall and on the router; the node asks the router itself by UP
     sldw --wallet-file mywallet.wallet
 
 The wallet needs a running node; `--daemon-address host:port` names one on another computer. If that node asks for a password,
-put it there too: `--daemon-address name:password@host:port`. The same goes for `sldwhd`, `sldp` and `sldm`. Write down the seed of 25 words:
+put it there too: `--daemon-address name:password@host:port`. The same goes for `sldwhd`, `sldp` and `sldm`. Write down the seed of 24 words:
 it restores the wallet when the file is lost.
 
 1 SLD of the programs before build 782 is shown as 100 SLD now. It is the same money, but when you talk about a sum with somebody who has

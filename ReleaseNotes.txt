@@ -1,4 +1,11 @@
 Fluorine version:
+ Build #783
+  - IMPORTANT, daemon: a wallet made from keys (sldp and sldwhd, address from a key) saw only the last block of the chain, and later missed the
+    payments that came while it was closed. It was so in build 782 only. The money is safe, it was only not seen. Update the daemon; if such an
+    address was made or opened with build 782, call reset of the payment service once after that;
+  - IMPORTANT, wallet: a paper wallet had the address of the wallet that is open and not its own. Do not send money to papers made before,
+    make new ones;
+  - wallet: a legacy key of a wrong length is refused;
  Build #782
   - IMPORTANT, THE FORK: at block 14 500 000, about the 29th of January 2027, the rules of the network change, programs of old stop there. Update before it:
       proof of work - Argon2d with 4 MB of memory;

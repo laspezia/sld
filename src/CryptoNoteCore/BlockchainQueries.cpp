@@ -169,8 +169,8 @@ bool Blockchain::getLowerBound(uint64_t timestamp, uint64_t startOffset, uint32_
   const Lock lock(m_blockchain_lock);
   assert(startOffset < m_blocks.size());
 
-  // The times of the blocks do not go strictly up, but the wallet asks with a reserve.
-  const uint64_t wanted = timestamp - m_currency.blockFutureTimeLimit();
+  // The times of the blocks do not go strictly up, so the search begins with a reserve. A wallet made from a key asks from time 0
+  const uint64_t wanted = timestamp - std::min(timestamp, m_currency.blockFutureTimeLimit());
   uint64_t from = startOffset;
   uint64_t to = m_blocks.size();
   while (from < to) {
