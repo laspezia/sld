@@ -2,7 +2,7 @@
 
 /* From fe.h */
 
-typedef int32_t fe[10];
+typedef uint64_t fe[5];
 
 /* From ge.h */
 
