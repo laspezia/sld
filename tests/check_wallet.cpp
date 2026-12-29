@@ -279,6 +279,29 @@ TEST("a payment is listed once, whatever becomes of the chain") {
   update(second, 12);
   update(first, 12);
   CHECK((listed() == std::vector<int64_t>{100, 200}));
+
+  // A payment of ours: the change was too small and went to the miner, the chain tells how much it has really taken
+  WalletLegacyTransfer transfer{"somebody", 50};
+  const TransactionId own = cache.addNewTransaction(51, 1, "", {transfer}, 0, {});
+  TransactionInformation ours = payment(98);
+  ours.totalAmountIn = 101;
+  cache.setTransactionHash(own, ours.transactionHash);
+  const auto spent = [&](int64_t balance, uint32_t height) {
+    ours.blockHeight = height;
+    cache.onTransactionUpdated(ours, balance, {}, {}, currency);
+    WalletLegacyTransaction result;
+    CHECK(cache.getTransaction(own, result));
+    return std::make_pair(result.totalAmount, result.fee);
+  };
+  CHECK(spent(-53, WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT) == std::make_pair(int64_t(-51), uint64_t(1)));
+  CHECK(spent(-53, 13) == std::make_pair(int64_t(-53), uint64_t(3)));
+
+  // Everything is read from the chain again
+  CHECK(cache.getTransactionCount() == 3);
+  cache.reset();
+  CHECK(listed().empty() && cache.getTransactionCount() == 0);
+  update(second, 12);
+  CHECK((listed() == std::vector<int64_t>{200}) && cache.getTransactionCount() == 1);
 }
 
 int main() { return check::run(); }

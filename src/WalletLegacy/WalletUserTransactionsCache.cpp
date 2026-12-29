@@ -117,6 +117,10 @@ bool WalletUserTransactionsCache::serialize(CryptoNote::ISerializer& s) {
 //z  s(m_deposits, "deposits");
 
   if (s.type() == CryptoNote::ISerializer::INPUT) {
+    m_transactionByHash.clear();
+    for (TransactionId id = 0; id < m_transactions.size(); ++id) {
+      rememberHash(id);
+    }
     updateUnconfirmedTransactions();
     deleteOutdatedTransactions();
 //z    restoreTransactionOutputToDepositIndex();
@@ -130,6 +134,10 @@ void WalletUserTransactionsCache::deserializeLegacyV1(CryptoNote::ISerializer& s
   s(m_transactions, "transactions");
   s(m_transfers, "transfers");
   m_unconfirmedTransactions.deserializeV1(s);
+  m_transactionByHash.clear();
+  for (TransactionId id = 0; id < m_transactions.size(); ++id) {
+    rememberHash(id);
+  }
 
 //z  std::vector<LegacyDepositInfo> legacyDeposits;
 //z  s(legacyDeposits, "deposits");
@@ -237,6 +245,7 @@ TransactionId WalletUserTransactionsCache::addNewTransaction(uint64_t amount,
   transaction.totalAmount = -static_cast<int64_t>(amount);
   transaction.fee = fee;
   transaction.sentTime = time(nullptr);
+  transaction.hash = NULL_HASH;
   transaction.isCoinbase = false;
   transaction.timestamp = 0;
   transaction.extra = extra;
@@ -331,9 +340,11 @@ std::deque<std::unique_ptr<WalletLegacyEvent>> WalletUserTransactionsCache::onTr
     tr.blockHeight = txInfo.blockHeight;
     tr.timestamp = txInfo.timestamp;
     tr.state = WalletLegacyTransactionState::Active;
-    if (tr.firstTransferId == WALLET_LEGACY_INVALID_TRANSFER_ID) {
-      // Not sent from here. In the pool it could look like money and turn out to be a copy of another payment.
+    // The chain knows better. What came could look like money in the pool and turn out to be a copy of another payment; what was
+    // sent took more than planned if the change was too small and went to the miner.
+    if (tr.firstTransferId == WALLET_LEGACY_INVALID_TRANSFER_ID || txInfo.blockHeight != WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT) {
       tr.totalAmount = txBalance;
+      tr.fee = isCoinbase ? 0 : txInfo.totalAmountIn + depositInterest - txInfo.totalAmountOut;
     }
     // notification event
     events.push_back(std::unique_ptr<WalletLegacyEvent>(new WalletTransactionUpdatedEvent(id)));
@@ -510,16 +521,26 @@ Deposit& WalletUserTransactionsCache::getDeposit(DepositId depositId) {
 // --------------------------------
 TransactionId WalletUserTransactionsCache::insertTransaction(WalletLegacyTransaction&& Transaction) {
   m_transactions.emplace_back(std::move(Transaction));
+  rememberHash(m_transactions.size() - 1);
   return m_transactions.size() - 1;
 }
 // --------------------------------
 TransactionId WalletUserTransactionsCache::findTransactionByHash(const Hash& hash) {
-  auto it = std::find_if(m_transactions.begin(), m_transactions.end(), [&hash](const WalletLegacyTransaction& tx) { return tx.hash == hash; });
-
-  if (it == m_transactions.end())
-    return CryptoNote::WALLET_LEGACY_INVALID_TRANSACTION_ID;
-
-  return std::distance(m_transactions.begin(), it);
+  const auto found = m_transactionByHash.find(hash);
+  return found == m_transactionByHash.end() ? CryptoNote::WALLET_LEGACY_INVALID_TRANSACTION_ID : found->second;
+}
+// --------------------------------
+// The first one stays if there are several
+void WalletUserTransactionsCache::rememberHash(TransactionId id) {
+  const Crypto::Hash& hash = m_transactions[id].hash;
+  if (hash != NULL_HASH) {
+    m_transactionByHash.emplace(hash, id);
+  }
+}
+// --------------------------------
+void WalletUserTransactionsCache::setTransactionHash(TransactionId transactionId, const Crypto::Hash& hash) {
+  m_transactions.at(transactionId).hash = hash;
+  rememberHash(transactionId);
 }
 // --------------------------------
 bool WalletUserTransactionsCache::isUsed(const TransactionOutputInformation& out) const {
@@ -549,6 +570,8 @@ WalletLegacyTransfer& WalletUserTransactionsCache::getTransfer(TransferId transf
 // --------------------------------
 void WalletUserTransactionsCache::reset() {
   m_transactions.clear();
+  m_transactionByHash.clear();
+  m_paymentsIndex.clear();
   m_transfers.clear();
   m_unconfirmedTransactions.reset();
 }

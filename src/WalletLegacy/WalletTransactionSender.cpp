@@ -338,7 +338,7 @@ std::unique_ptr<WalletRequest> WalletTransactionSender::doSendTransaction(std::s
     Transaction tx;
     constructTx(m_keys, sources, splittedDests, transaction.extra, transaction.unlockTime, m_upperTransactionSizeLimit, tx, context->messages, context->ttl);
 
-    getObjectHash(tx, transaction.hash);
+    m_transactionsCache.setTransactionHash(context->transactionId, getObjectHash(tx));
 
     m_transactionsCache.updateTransaction(context->transactionId, tx, totalAmount, context->selectedTransfers);
 
@@ -397,7 +397,7 @@ std::unique_ptr<WalletRequest> WalletTransactionSender::doSendMultisigTransactio
       transaction->signInputKey(i, inputs[i], ephKeys[i]);
     }
 
-    transactionInfo.hash = transaction->getTransactionHash();
+    m_transactionsCache.setTransactionHash(context->transactionId, transaction->getTransactionHash());
 
     Deposit deposit;
     deposit.amount = std::abs(transactionInfo.totalAmount) - transactionInfo.fee;
@@ -460,7 +460,7 @@ std::unique_ptr<WalletRequest> WalletTransactionSender::doSendDepositWithdrawTra
       transaction->signInputMultisignature(i, context->selectedTransfers[i].transactionPublicKey, context->selectedTransfers[i].outputInTransaction, m_keys);
     }
 
-    transactionInfo.hash = transaction->getTransactionHash();
+    m_transactionsCache.setTransactionHash(context->transactionId, transaction->getTransactionHash());
 
     Transaction lowlevelTransaction = convertTransaction(*transaction, static_cast<size_t>(m_upperTransactionSizeLimit));
 

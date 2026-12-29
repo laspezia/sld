@@ -25,6 +25,8 @@ Fluorine version:
   - wallet: get_payments lists a payment once even after a change of branch;
   - payment service: a payment that has been sent is not called a failure if the wallet could not be saved;
   - payment service: reset with a new key keeps the old container in a file nearby;
+  - wallet: hundreds of thousands of payments are no burden any more;
+  - wallet: the history takes amounts and fees of sent payments from the chain, small change that went to the miner used to be missed;
   - many crashes fixed;
 
 Oxygen version:

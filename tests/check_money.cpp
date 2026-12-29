@@ -292,6 +292,12 @@ TEST("wallets send and receive") {
 
   node.mine(bobKeys.address, UNLOCK + 1);
   const uint64_t mined = node.received(bobKeys) - amount;
+  const auto sent = [&] {
+    WalletLegacyTransaction info;
+    alice.getTransaction(id, info);
+    return std::make_pair(info.totalAmount, info.fee);
+  };
+  CHECK(wait([&] { return sent() == std::make_pair(-static_cast<int64_t>(amount + fee), fee); }));
   CHECK(wait([&] { return bob.actualBalance() + bob.pendingBalance() == amount + mined; }));
   CHECK(wait([&] { return alice.actualBalance() + alice.pendingBalance() == all - amount - fee; }));
 

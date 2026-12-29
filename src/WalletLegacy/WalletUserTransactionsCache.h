@@ -60,6 +60,8 @@ public:
                                   const std::vector<WalletLegacyTransfer>& transfers,
                                   uint64_t unlockTime,
                                   const std::vector<TransactionMessage>& messages);
+  // The hash of a payment made here is known only when it has been signed
+  void setTransactionHash(TransactionId transactionId, const Crypto::Hash& hash);
   void updateTransaction(TransactionId transactionId,
                          const CryptoNote::Transaction& tx,
                          uint64_t amount,
@@ -101,6 +103,7 @@ public:
 private:
 
   TransactionId findTransactionByHash(const Crypto::Hash& hash);
+  void rememberHash(TransactionId id);
   TransactionId insertTransaction(WalletLegacyTransaction&& Transaction);
   TransferId insertTransfers(const std::vector<WalletLegacyTransfer>& transfers);
   void updateUnconfirmedTransactions();
@@ -131,6 +134,8 @@ private:
   void popFromPaymentsIndex(const PaymentId& paymentId, Offset distance);
 
   UserTransactions m_transactions;
+  // A wallet of a miner has hundreds of thousands of them
+  std::unordered_map<Crypto::Hash, TransactionId> m_transactionByHash;
   UserTransfers m_transfers;
   UserDeposits m_deposits;
   WalletUnconfirmedTransactions m_unconfirmedTransactions;

@@ -868,6 +868,10 @@ std::vector<TransactionId> WalletLegacy::deleteOutdatedUnconfirmedTransactions()
 }
 
 uint64_t WalletLegacy::calculateActualDepositBalance() {
+  // This is asked for at every payment, and looking for what does not exist takes a walk over all the coins
+  if (!m_currency.depositsEnabled()) {
+    return 0;
+  }
   std::vector<TransactionOutputInformation> transfers;
   m_transferDetails->getOutputs(transfers, ITransfersContainer::IncludeTypeDeposit | ITransfersContainer::IncludeStateUnlocked);
 
@@ -875,6 +879,10 @@ uint64_t WalletLegacy::calculateActualDepositBalance() {
 }
 
 uint64_t WalletLegacy::calculatePendingDepositBalance() {
+  // This is asked for at every payment, and looking for what does not exist takes a walk over all the coins
+  if (!m_currency.depositsEnabled()) {
+    return 0;
+  }
   std::vector<TransactionOutputInformation> transfers;
   m_transferDetails->getOutputs(transfers, ITransfersContainer::IncludeTypeDeposit
                                 | ITransfersContainer::IncludeStateLocked
