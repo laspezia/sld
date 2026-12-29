@@ -1,8 +1,9 @@
 ﻿# wallet.ps1 - a wallet from beginning to end on a daemon of its own: create, receive mined coins, save, open again, send.
+# Then the payment service for shops: it must not lose an address even if it is killed at once.
 # With -OldWallet the first half is done by another sldw.exe: it shows that the files of the old program are understood.
 # Nothing goes to the real network, see offline.ps1.
 param(
-	[string]$Bin = "$PSScriptRoot\..\~build\src\Release",
+	[string]$Bin = "$(if ($env:SOLDO_BUILD) { $env:SOLDO_BUILD } elseif (Test-Path 'T:\BC\soldo-build\main') { 'T:\BC\soldo-build\main' } else { "$PSScriptRoot\..\~build" })\src\Release",
 	[string]$OldWallet = '',
 	[int]$Port = 44711,
 	[int]$TimeoutSec = 300
@@ -53,6 +54,17 @@ function Start-Wallet([string]$Exe, [string]$Log) {
 	$p
 }
 function Stop-Wallet($Process) { [void](Invoke-Wallet 'store'); $Process.Kill(); $Process.WaitForExit() }
+function Invoke-Shop([string]$Method, [hashtable]$Params = @{}, [string]$Password = 'word') {
+	$headers = @{ Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("shop:$Password")) }
+	$answer = Invoke-RestMethod "http://127.0.0.1:$($Port + 3)/json_rpc" -Method Post -Headers $headers -Body (@{ jsonrpc = '2.0'; id = 1; method = $Method; params = $Params } | ConvertTo-Json -Depth 6) -TimeoutSec 60
+	if ($answer.error) { throw "$Method`: $($answer.error.message)" }
+	$answer.result
+}
+function Start-Shop([string]$Log) {
+	$p = Start-Quiet (Join-Path $Bin 'sldp.exe') ($container + '--daemon-address=127.0.0.1' + "--daemon-port=$($Port + 1)" + "--bind-port=$($Port + 3)" + '--rpc-user=shop' + '--rpc-password=word') $Log
+	if (-not (Wait-Until { (Invoke-Shop 'getStatus').blockCount -ge (Get-Height) } 60)) { throw "the payment service does not answer or does not catch up, see $dir\$Log.out" }
+	$p
+}
 
 try {
 	$daemon = Start-Quiet (Join-Path $Bin 'sldd.exe') @('--testnet', '--no-console', "--data-dir=`"$dir`"", "--log-file=`"$dir\daemon.log`"", '--p2p-bind-ip=127.0.0.1', "--p2p-bind-port=$Port", "--rpc-bind-port=$($Port + 1)") 'daemon'
@@ -84,6 +96,21 @@ try {
 	$wallet = Start-Wallet $new 'third'
 	Test-That (Wait-Until { (Invoke-Wallet 'getbalance').locked_amount -gt $before.locked_amount } 60) 'and its coins are seen'
 	Stop-Wallet $wallet
+
+	$container = @('--testnet', "--container-file=`"$dir\shop`"", '--container-password=p', "--log-file=`"$dir\shop.log`"")
+	$made = Start-Quiet (Join-Path $Bin 'sldp.exe') ($container + '--generate-container') 'shop-create'
+	Test-That ($made.WaitForExit(60000) -and (Test-Path "$dir\shop")) 'the payment service makes a container'
+	$service = Start-Shop 'shop-first'
+	$refused = try { [void](Invoke-Shop 'getStatus' @{ } 'wrong'); $false } catch { $true }
+	Test-That $refused 'nobody comes in with a wrong password'
+	$customer = (Invoke-Shop 'createAddress').address
+	$service.Kill(); $service.WaitForExit()
+	$service = Start-Shop 'shop-second'
+	Test-That (@((Invoke-Shop 'getAddresses').addresses) -contains $customer) 'an address made right before a crash is there after it'
+	Test-That (Add-Blocks $customer 1) 'a block is mined to it'
+	Test-That (Wait-Until { (Invoke-Shop 'getBalance' @{ address = $customer }).lockedAmount -gt 0 } 60) 'its coins have come'
+	$service.Kill(); $service.WaitForExit()
+
 	[void](Invoke-Daemon 'stop_daemon')
 	Test-That ($daemon.WaitForExit(60000)) 'the daemon stops'
 }
