@@ -6,6 +6,7 @@
 #include "NodeRpcProxy.h"
 #include "NodeErrors.h"
 
+#include <algorithm>
 #include <atomic>
 #include <system_error>
 #include <thread>
@@ -535,12 +536,17 @@ std::error_code NodeRpcProxy::doGetRandomOutsByAmounts(std::vector<uint64_t>& am
   req.amounts = std::move(amounts);
   req.outs_count = outsCount;
 
-  std::error_code ec = binaryCommand("/getrandom_outs.bin", req, rsp);
-  if (!ec) {
-    outs = std::move(rsp.outs);
+  if (const std::error_code ec = binaryCommand("/getrandom_outs.bin", req, rsp)) {
+    return ec;
   }
-
-  return ec;
+  // The wallet counts on an answer for each amount, in the same order. The node may be anybody's.
+  const bool isAnswer = std::equal(req.amounts.begin(), req.amounts.end(), rsp.outs.begin(), rsp.outs.end(),
+    [](uint64_t amount, const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::outs_for_amount& answer) { return answer.amount == amount; });
+  if (!isAnswer) {
+    return make_error_code(error::INTERNAL_NODE_ERROR);
+  }
+  outs = std::move(rsp.outs);
+  return std::error_code();
 }
 
 std::error_code NodeRpcProxy::doGetNewBlocks(std::vector<Crypto::Hash>& knownBlockIds,

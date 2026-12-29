@@ -417,6 +417,9 @@ std::error_code TransfersConsumer::preprocessOutputs(const TransactionBlockInfo&
     if (errorCode) {
       return errorCode;
     }
+    if (info.globalIdxs.size() != tx.getOutputCount()) {
+      return std::make_error_code(std::errc::bad_message);  // the node may be anybody's
+    }
   }
 
   for (const auto& kv : outputs) {

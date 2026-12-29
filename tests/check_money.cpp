@@ -1,6 +1,7 @@
 // Money on a chain of our own: payments, double spends, roll backs, going over to another branch.
 #include "check_coins.h"
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <future>
@@ -382,6 +383,47 @@ TEST("a wallet with many addresses keeps them apart and is read back") {
     CHECK(wallet.getAddressCount() == 1 && wallet.getActualBalance() == part - node.currency.minimumFee());
     wallet.shutdown();
   }
+  proxy.shutdown();
+}
+
+namespace {
+
+// The numbers of outputs it gives are too few
+class Liar : public InProcessNode {
+public:
+  using InProcessNode::InProcessNode;
+  void getTransactionOutsGlobalIndices(const Crypto::Hash& hash, std::vector<uint32_t>& indices, const Callback& callback) override {
+    if (!isLying) {
+      InProcessNode::getTransactionOutsGlobalIndices(hash, indices, callback);
+      return;
+    }
+    ++lies;
+    indices.clear();
+    callback(std::error_code());
+  }
+  std::atomic<bool> isLying = true;
+  std::atomic<int> lies = 0;
+};
+
+}
+
+TEST("a wallet stands the answers of a lying node and gets its money from an honest one") {
+  Node node("liar");
+  Ready ready(node);
+  Liar proxy(*node.node, ready);
+  std::promise<std::error_code> started;
+  proxy.init([&](std::error_code result) { started.set_value(result); });
+  require(!started.get_future().get(), "the node answers wallets");
+  const AccountKeys owner = newAccount();
+  WalletLegacy wallet(node.currency, proxy);
+  wallet.initWithKeys(owner, "w");
+  node.mine(owner.address, 2);
+  CHECK(wait([&] { return proxy.lies > 0; }));
+  CHECK(wallet.actualBalance() + wallet.pendingBalance() == 0);
+  proxy.isLying = false;
+  node.mine(owner.address);
+  CHECK(wait([&] { return wallet.actualBalance() + wallet.pendingBalance() == node.received(owner); }));
+  wallet.shutdown();
   proxy.shutdown();
 }
 
