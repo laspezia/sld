@@ -418,6 +418,26 @@ bool wait(Condition condition, std::chrono::seconds limit = 20s) {
 
 }  // namespace
 
+TEST("the first block goes to the one who mines now, not to the one before") {
+  // After the fork the difficulty of quick blocks grows slowly
+  Node node("miner", true, 2);
+  const AccountKeys alice = newAccount();
+  const AccountKeys bob = newAccount();
+  const auto mineFor = [&](const AccountKeys& owner) {
+    const uint32_t from = node.height();
+    CHECK(node.node->get_miner().start(owner.address, 1));
+    CHECK(wait([&] { return node.height() > from; }));
+    node.node->get_miner().stop();
+    CHECK(!node.coins(owner, from, from + 1).empty());
+    return node.height() - from;
+  };
+  CHECK(mineFor(alice) > 0 && mineFor(bob) > 0 && mineFor(alice) > 0);
+
+  // The chain has moved while nobody mined here: the first block has to stand on the new end
+  node.mine(bob.address);
+  mineFor(bob);
+}
+
 TEST("wallets send and receive") {
   Node node("wallets");
   Ready ready(node);

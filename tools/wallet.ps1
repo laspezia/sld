@@ -78,6 +78,8 @@ try {
 	Test-That ($address.Length -gt 90) "its address $address"
 
 	Test-That (Add-Blocks $address 3) 'three blocks are mined to it'
+	# The miner may find one more before it is stopped
+	$mined = (Get-Height) - 1
 	$wallet = Start-Wallet $old 'first'
 	Test-That (Wait-Until { (Invoke-Wallet 'getbalance').locked_amount -gt 0 } 60) 'the coins have come'
 	$before = Invoke-Wallet 'getbalance'
@@ -88,7 +90,7 @@ try {
 	$after = Invoke-Wallet 'getbalance'
 	Test-That ($after.available_balance -eq $before.available_balance -and $after.locked_amount -eq $before.locked_amount) 'the balance is the same after opening again'
 	$list = @((Invoke-Wallet 'get_transfers').transfers)
-	Test-That ($list.Count -eq 3) "three operations in the history ($($list.Count))"
+	Test-That ($list.Count -eq $mined) "$mined operations in the history ($($list.Count))"
 	Stop-Wallet $wallet
 	Test-That ((Get-Item "$dir\w.wallet").Length -lt 100KB) "the file is $((Get-Item "$dir\w.wallet").Length) bytes"
 

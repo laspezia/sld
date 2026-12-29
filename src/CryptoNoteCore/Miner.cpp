@@ -225,8 +225,9 @@ void miner::merge_hr(){
     m_threads_total = static_cast<uint32_t>(threads_count);
     m_starter_nonce = Crypto::rand<uint32_t>();
 
-    if (!m_template_no) {
-      request_block_template(); //lets update block template
+    // What is left from the former mining is for the former address and stands on a former block
+    if (!request_block_template()) {
+      return false;
     }
 
     m_stop = false;
