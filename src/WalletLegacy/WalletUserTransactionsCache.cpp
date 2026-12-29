@@ -148,7 +148,13 @@ bool canInsertTransactionToIndex(const WalletLegacyTransaction& info) {
 }
 // --------------------------------
 void WalletUserTransactionsCache::pushToPaymentsIndex(const PaymentId& paymentId, Offset distance) {
-  m_paymentsIndex[paymentId].push_back(distance);
+  // In order and each one once: transactions are confirmed in any order, and some of them again after a change of branch.
+  // A payment that is listed twice would be credited twice.
+  auto& transactions = m_paymentsIndex[paymentId];
+  const auto place = std::lower_bound(transactions.begin(), transactions.end(), distance);
+  if (place == transactions.end() || *place != distance) {
+    transactions.insert(place, distance);
+  }
 }
 // --------------------------------
 void WalletUserTransactionsCache::popFromPaymentsIndex(const PaymentId& paymentId, Offset distance) {

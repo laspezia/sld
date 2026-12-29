@@ -1,5 +1,6 @@
 // What a wallet remembers about the chain: little, but enough to follow the node through any reorganisation.
 #include "check.h"
+#include "check_log.h"
 
 #include <algorithm>
 #include <cstring>
@@ -8,10 +9,14 @@
 #include <vector>
 
 #include "Common/StdOutputStream.h"
+#include "Common/StringTools.h"
 #include "CryptoNoteCore/CryptoNoteSerialization.h"
+#include "CryptoNoteCore/Currency.h"
+#include "CryptoNoteCore/TransactionExtra.h"
 #include "Serialization/BinaryOutputStreamSerializer.h"
 #include "Transfers/IBlockchainSynchronizer.h"
 #include "Transfers/SynchronizationState.h"
+#include "WalletLegacy/WalletUserTransactionsCache.h"
 
 using namespace CryptoNote;
 
@@ -225,6 +230,55 @@ TEST("a node that skips blocks is not believed") {
   interval.startHeight = 5;
   interval.blocks.push_back(newHash());
   CHECK(check::throws([&] { state.checkInterval(interval); }));
+}
+
+TEST("a payment is listed once, whatever becomes of the chain") {
+  const Currency currency = CurrencyBuilder(check::log()).testnet(true).currency();
+  const Crypto::Hash paymentId = newHash();
+  std::vector<uint8_t> extra;
+  CHECK(createTxExtraWithPaymentId(Common::podToHex(paymentId), extra));
+  WalletUserTransactionsCache cache;
+  const auto payment = [&](uint64_t amount) {
+    TransactionInformation info{};
+    info.transactionHash = newHash();
+    info.blockHeight = WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT;
+    info.totalAmountIn = amount + 1;
+    info.totalAmountOut = amount;
+    info.extra = extra;
+    info.paymentId = paymentId;
+    return info;
+  };
+  const auto update = [&](TransactionInformation& info, uint32_t height) {
+    info.blockHeight = height;
+    cache.onTransactionUpdated(info, static_cast<int64_t>(info.totalAmountOut), {}, {}, currency);
+  };
+  const auto listed = [&] {
+    std::vector<int64_t> amounts;
+    const std::vector<Payments> payments = cache.getTransactionsByPaymentIds({paymentId});
+    for (const WalletLegacyTransaction& transaction : payments[0].transactions) {
+      amounts.push_back(transaction.totalAmount);
+    }
+    return amounts;
+  };
+
+  TransactionInformation first = payment(100);
+  TransactionInformation second = payment(200);
+  update(first, WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT);
+  update(second, WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT);
+  CHECK(listed().empty());
+  // The later one gets into a block first
+  update(second, 10);
+  update(first, 11);
+  CHECK((listed() == std::vector<int64_t>{100, 200}));
+  update(first, 11);
+  CHECK((listed() == std::vector<int64_t>{100, 200}));
+  cache.onTransactionDeleted(first.transactionHash);
+  CHECK((listed() == std::vector<int64_t>{200}));
+  cache.onTransactionDeleted(second.transactionHash);
+  CHECK(listed().empty());
+  update(second, 12);
+  update(first, 12);
+  CHECK((listed() == std::vector<int64_t>{100, 200}));
 }
 
 int main() { return check::run(); }
