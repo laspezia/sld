@@ -87,7 +87,7 @@ void Miner::runWorkers(BlockMiningParameters blockMiningParameters, size_t threa
 	
 	assert(threadCount > 0);
 
-	uint32_t height = boost::get<BaseInput>(blockMiningParameters.blockTemplate.baseTransaction.inputs.front()).blockIndex;
+	uint32_t height = std::get<BaseInput>(blockMiningParameters.blockTemplate.baseTransaction.inputs.front()).blockIndex;
 
 	uint64_t hr = blockMiningParameters.difficulty / CryptoNote::parameters::DIFFICULTY_TARGET;
 	float khr = static_cast<float>(hr)/static_cast<float>(1000);

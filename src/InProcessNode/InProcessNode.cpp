@@ -6,7 +6,6 @@
 #include "InProcessNode.h"
 
 #include <functional>
-#include <boost/utility/value_init.hpp>
 #include <CryptoNoteCore/TransactionApi.h>
 
 #include "CryptoNoteConfig.h"
@@ -61,13 +60,12 @@ void InProcessNode::init(const Callback& callback) {
     protocol.addObserver(this);
     core.addObserver(this);
 
-    work = std::make_unique<decltype(work)::element_type>(ioService.get_executor());
-    workerThread.reset(new std::thread(&InProcessNode::workerFunc, this));
+    worker.start();
 
     state = INITIALIZED;
   }
 
-  boost::asio::post(ioService, std::bind(callback, ec));
+  worker.post( std::bind(callback, ec));
 }
 
 bool InProcessNode::shutdown() {
@@ -84,15 +82,8 @@ bool InProcessNode::doShutdown() {
   core.removeObserver(this);
   state = NOT_INITIALIZED;
 
-  work.reset();
-  ioService.stop();
-  workerThread->join();
-  ioService.restart();
+  worker.stop();
   return true;
-}
-
-void InProcessNode::workerFunc() {
-  ioService.run();
 }
 
 void InProcessNode::getNewBlocks(std::vector<Crypto::Hash>&& knownBlockIds, std::vector<CryptoNote::block_complete_entry>& newBlocks,
@@ -105,7 +96,7 @@ void InProcessNode::getNewBlocks(std::vector<Crypto::Hash>&& knownBlockIds, std:
     return;
   }
 
-  boost::asio::post(ioService, 
+  worker.post( 
     std::bind(&InProcessNode::getNewBlocksAsync,
       this,
       std::move(knownBlockIds),
@@ -179,7 +170,7 @@ void InProcessNode::getTransactionOutsGlobalIndices(const Crypto::Hash& transact
     return;
   }
 
-  boost::asio::post(ioService, 
+  worker.post( 
     std::bind(&InProcessNode::getTransactionOutsGlobalIndicesAsync,
       this,
       std::cref(transactionHash),
@@ -229,7 +220,7 @@ void InProcessNode::getRandomOutsByAmounts(std::vector<uint64_t>&& amounts, uint
     return;
   }
 
-  boost::asio::post(ioService, 
+  worker.post( 
     std::bind(&InProcessNode::getRandomOutsByAmountsAsync,
       this,
       std::move(amounts),
@@ -286,7 +277,7 @@ void InProcessNode::relayTransaction(const CryptoNote::Transaction& transaction,
     return;
   }
 
-  boost::asio::post(ioService, 
+  worker.post( 
     std::bind(&InProcessNode::relayTransactionAsync,
       this,
       transaction,
@@ -311,7 +302,7 @@ std::error_code InProcessNode::doRelayTransaction(const CryptoNote::Transaction&
 
   try {
     CryptoNote::BinaryArray transactionBinaryArray = toBinaryArray(transaction);
-    CryptoNote::tx_verification_context tvc = boost::value_initialized<CryptoNote::tx_verification_context>();
+    CryptoNote::tx_verification_context tvc = CryptoNote::tx_verification_context{};
 
     if (!core.handle_incoming_tx(transactionBinaryArray, tvc, false)) {
       return make_error_code(CryptoNote::error::REQUEST_ERROR);
@@ -455,7 +446,7 @@ void InProcessNode::queryBlocks(std::vector<Crypto::Hash>&& knownBlockIds, uint6
     return;
   }
 
-  boost::asio::post(ioService, 
+  worker.post( 
           std::bind(&InProcessNode::queryBlocksLiteAsync,
                   this,
                   std::move(knownBlockIds),
@@ -517,7 +508,7 @@ void InProcessNode::getPoolSymmetricDifference(std::vector<Crypto::Hash>&& known
     return;
   }
 
-  boost::asio::post(ioService, [this, knownPoolTxIds, knownBlockId, &isBcActual, &newTxs, &deletedTxIds, callback] () mutable {
+  worker.post( [this, knownPoolTxIds, knownBlockId, &isBcActual, &newTxs, &deletedTxIds, callback] () mutable {
     this->getPoolSymmetricDifferenceAsync(std::move(knownPoolTxIds), knownBlockId, isBcActual, newTxs, deletedTxIds, callback);
   });
 }
@@ -550,7 +541,7 @@ void InProcessNode::getMultisignatureOutputByGlobalIndex(uint64_t amount, uint32
     return;
   }
 
-  boost::asio::post(ioService, [this, amount, gindex, &out, callback]() mutable {
+  worker.post( [this, amount, gindex, &out, callback]() mutable {
     this->getOutByMSigGIndexAsync(amount, gindex, out, callback);
   });
 }
@@ -575,7 +566,7 @@ void InProcessNode::getBlockHashes(const std::vector<uint32_t>& blockHeights, st
     return;
   }
 
-  boost::asio::post(ioService, [this, blockHeights, &blockHashes, callback] {
+  worker.post( [this, blockHeights, &blockHashes, callback] {
     callback(core.executeLocked([&]() -> std::error_code {
       uint32_t topHeight = 0;
       Crypto::Hash topHash;
@@ -602,7 +593,7 @@ void InProcessNode::getBlockHeight(const Crypto::Hash& blockHash, std::optional<
     return;
   }
 
-  boost::asio::post(ioService, [this, blockHash, &blockHeight, callback] {
+  worker.post( [this, blockHash, &blockHeight, callback] {
     callback(core.executeLocked([&]() -> std::error_code {
       uint32_t height = 0;
       blockHeight = core.getBlockHeight(blockHash, height) ? std::optional<uint32_t>(height) : std::nullopt;
@@ -619,7 +610,7 @@ void InProcessNode::getBlocks(const std::vector<uint32_t>& blockHeights, std::ve
     return;
   }
 
-  boost::asio::post(ioService, 
+  worker.post( 
     std::bind(
       static_cast<
         void(InProcessNode::*)(
@@ -656,7 +647,7 @@ void InProcessNode::getBlocksAsync(const std::vector<uint32_t>& blockHeights, st
 std::error_code InProcessNode::doGetBlocks(const std::vector<uint32_t>& blockHeights, std::vector<std::vector<BlockDetails>>& blocks) {
   try {
     uint32_t topHeight = 0;
-    Crypto::Hash topHash = boost::value_initialized<Crypto::Hash>();
+    Crypto::Hash topHash = Crypto::Hash{};
     core.get_blockchain_top(topHeight, topHash);
     for (const uint32_t& height : blockHeights) {
       if (height > topHeight) {
@@ -703,7 +694,7 @@ void InProcessNode::getBlocks(const std::vector<Crypto::Hash>& blockHashes, std:
     return;
   }
 
-  boost::asio::post(ioService, 
+  worker.post( 
     std::bind(
       static_cast<
         void(InProcessNode::*)(
@@ -766,7 +757,7 @@ void InProcessNode::getBlocks(uint64_t timestampBegin, uint64_t timestampEnd, ui
     return;
   }
 
-  boost::asio::post(ioService, 
+  worker.post( 
     std::bind(
       static_cast<
         void(InProcessNode::*)(
@@ -842,7 +833,7 @@ void InProcessNode::getTransactions(const std::vector<Crypto::Hash>& transaction
     return;
   }
 
-  boost::asio::post(ioService, 
+  worker.post( 
     std::bind(
       static_cast<
         void(InProcessNode::*)(
@@ -907,7 +898,7 @@ void InProcessNode::getPoolTransactions(uint64_t timestampBegin, uint64_t timest
     return;
   }
 
-  boost::asio::post(ioService, 
+  worker.post( 
     std::bind(
       &InProcessNode::getPoolTransactionsAsync,
       this,
@@ -966,7 +957,7 @@ void InProcessNode::getTransactionsByPaymentId(const Crypto::Hash& paymentId, st
     return;
   }
 
-  boost::asio::post(ioService, 
+  worker.post( 
     std::bind(
       &InProcessNode::getTransactionsByPaymentIdAsync,
       this,
@@ -1019,7 +1010,7 @@ void InProcessNode::isSynchronized(bool& syncStatus, const Callback& callback) {
     return;
   }
 
-  boost::asio::post(ioService, 
+  worker.post( 
     std::bind(
       &InProcessNode::isSynchronizedAsync,
       this,

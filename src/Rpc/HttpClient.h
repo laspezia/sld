@@ -21,9 +21,13 @@ public:
   ConnectException(const std::string& whatArg);
 };
 
+// Reads "[http://][user:password@]host[:port]". The name and the password stay before the host, the port stays as it was if there is none.
+bool parseNodeAddress(const std::string& text, std::string& address, uint16_t& port);
+
 class HttpClient {
 public:
 
+  // The address may begin with "user:password@"
   HttpClient(System::Dispatcher& dispatcher, const std::string& address, uint16_t port);
   ~HttpClient();
   void request(const HttpRequest& req, HttpResponse& res);
@@ -34,7 +38,8 @@ private:
   void connect();
   void disconnect();
 
-  const std::string m_address;
+  std::string m_address;
+  std::string m_authorization;
   const uint16_t m_port;
 
   bool m_connected = false;
@@ -42,6 +47,9 @@ private:
   System::TcpConnection m_connection;
   std::unique_ptr<System::TcpStreambuf> m_streamBuf;
 };
+
+// Throws if it is not 200
+void checkStatus(const HttpResponse& response);
 
 template <typename Request, typename Response>
 void invokeJsonCommand(HttpClient& client, const std::string& url, const Request& req, Response& res) {
@@ -52,9 +60,7 @@ void invokeJsonCommand(HttpClient& client, const std::string& url, const Request
   hreq.setBody(storeToJson(req));
   client.request(hreq, hres);
 
-  if (hres.getStatus() != HttpResponse::STATUS_200) {
-    throw std::runtime_error("HTTP status: " + std::to_string(hres.getStatus()));
-  }
+  checkStatus(hres);
 
   if (!loadFromJson(res, hres.getBody())) {
     throw std::runtime_error("Failed to parse JSON response");
@@ -69,6 +75,7 @@ void invokeBinaryCommand(HttpClient& client, const std::string& url, const Reque
   hreq.setUrl(url);
   hreq.setBody(storeToBinaryKeyValue(req));
   client.request(hreq, hres);
+  checkStatus(hres);
 
   if (!loadFromBinaryKeyValue(res, hres.getBody())) {
     throw std::runtime_error("Failed to parse binary response");

@@ -9,7 +9,10 @@
 
 #include "CryptoNoteCore/Core.h"
 #include "CryptoNoteCore/CoreConfig.h"
+#include "CryptoNoteCore/CryptoNoteTools.h"
 #include "CryptoNoteCore/MinerConfig.h"
+#include "CryptoNoteCore/VerificationContext.h"
+#include "CryptoNoteProtocol/CryptoNoteProtocolDefinitions.h"
 
 using namespace CryptoNote;
 
@@ -127,6 +130,78 @@ TEST("garbage after the blocks is not taken for blocks") {
   Node node;
   CHECK(node.started && node.height() == 2 && node.tail() == tail);
   CHECK(node.mine() && node.height() == 3);
+}
+
+namespace {
+
+block_complete_entry entry(const Block& block, const std::vector<Transaction>& transactions) {
+  block_complete_entry result;
+  result.block = Common::asString(toBinaryArray(block));
+  for (const Transaction& tx : transactions) {
+    result.txs.push_back(Common::asString(toBinaryArray(tx)));
+  }
+  return result;
+}
+
+// Well-formed, but spends what does not exist
+Transaction worthless() {
+  KeyInput input;
+  input.amount = 1000;
+  input.outputIndexes = {0};
+  const Crypto::PublicKey point = generateKeyPair().publicKey;
+  memcpy(&input.keyImage, &point, sizeof point);
+  Transaction tx;
+  tx.version = TRANSACTION_VERSION_1;
+  tx.unlockTime = 0;
+  tx.inputs.push_back(input);
+  tx.outputs.push_back({1000, KeyOutput{generateKeyPair().publicKey}});
+  tx.signatures.push_back(std::vector<Crypto::Signature>(1));
+  return tx;
+}
+
+}  // namespace
+
+TEST("a refused block does not leave its transactions in the pool") {
+  clean();
+  Node n;
+  CHECK(n.started && n.mine() && n.mine());
+  const uint32_t height = n.height();
+  const Transaction tx = worthless();
+
+  Block good{};
+  difficulty_type difficulty = 0;
+  CHECK(check::prepare(*n.node, good, difficulty));
+
+  // The transaction is bad, everything else is right
+  Block bad = good;
+  bad.transactionHashes = {getObjectHash(tx)};
+  CHECK(check::prove(bad, difficulty));
+  block_verification_context result{};
+  n.node->handleBlockWithTransactions(entry(bad, {tx}), result, false);
+  CHECK(result.m_verification_failed && !result.m_added_to_main_chain);
+  CHECK(n.node->get_pool_transactions_count() == 0);
+
+  // A block from nowhere
+  Block orphan = bad;
+  orphan.previousBlockHash = getObjectHash(tx);
+  result = {};
+  n.node->handleBlockWithTransactions(entry(orphan, {tx}), result, false);
+  CHECK(!result.m_added_to_main_chain && (result.m_marked_as_orphaned || result.m_verification_failed));
+  CHECK(n.node->get_pool_transactions_count() == 0);
+
+  // A stray transaction next to a good block
+  CHECK(check::prove(good, difficulty));
+  result = {};
+  n.node->handleBlockWithTransactions(entry(good, {tx}), result, false);
+  CHECK(result.m_verification_failed);
+  CHECK(n.node->get_pool_transactions_count() == 0 && n.height() == height);
+
+  result = {};
+  n.node->handleBlockWithTransactions(entry(good, {}), result, false);
+  CHECK(result.m_added_to_main_chain && n.height() == height + 1);
+  result = {};
+  n.node->handleBlockWithTransactions(entry(good, {tx}), result, false);
+  CHECK(result.m_already_exists && n.node->get_pool_transactions_count() == 0);
 }
 
 int main() {

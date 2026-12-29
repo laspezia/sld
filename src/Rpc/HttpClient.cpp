@@ -6,13 +6,51 @@
 #include "HttpClient.h"
 
 #include <HTTP/HttpParser.h>
+#include <System/IpAddress.h>
 #include <System/Resolver.h>
 #include <System/TcpConnector.h>
 
+#include "Common/StringTools.h"
+
 namespace CryptoNote {
+
+bool parseNodeAddress(const std::string& text, std::string& address, uint16_t& port) {
+  std::string rest = text.substr(text.starts_with("http://") ? 7 : 0);
+  if (!rest.empty() && rest.back() == '/') {
+    rest.pop_back();
+  }
+
+  const size_t end = rest.rfind('@');
+  const std::string user = end == std::string::npos ? std::string() : rest.substr(0, end + 1);
+  rest.erase(0, user.size());
+
+  std::string host = rest;
+  if (const auto node = System::parseHostAndPort(rest)) {
+    host = node->host;
+    port = node->port;
+  } else if (rest.empty() || rest.find_first_of(":/[]") != std::string::npos) {
+    return false;
+  }
+  address = user + host;
+  return true;
+}
+
+void checkStatus(const HttpResponse& response) {
+  if (response.getStatus() == HttpResponse::STATUS_401) {
+    throw std::runtime_error("The node asks for a name and a password: put them before its address, user:password@host:port");
+  }
+  if (response.getStatus() != HttpResponse::STATUS_200) {
+    throw std::runtime_error("HTTP status: " + std::to_string(response.getStatus()));
+  }
+}
 
 HttpClient::HttpClient(System::Dispatcher& dispatcher, const std::string& address, uint16_t port) :
   m_dispatcher(dispatcher), m_address(address), m_port(port) {
+  const size_t end = address.rfind('@');
+  if (end != std::string::npos) {
+    m_address = address.substr(end + 1);
+    m_authorization = "Basic " + Common::base64Encode(address.substr(0, end));
+  }
 }
 
 HttpClient::~HttpClient() {
@@ -29,7 +67,13 @@ void HttpClient::request(const HttpRequest &req, HttpResponse &res) {
   try {
     std::iostream stream(m_streamBuf.get());
     HttpParser parser;
-    stream << req;
+    if (m_authorization.empty()) {
+      stream << req;
+    } else {
+      HttpRequest signedRequest = req;
+      signedRequest.addHeader("Authorization", m_authorization);
+      stream << signedRequest;
+    }
     stream.flush();
     parser.receiveResponse(stream, res);
   } catch (const std::exception &) {

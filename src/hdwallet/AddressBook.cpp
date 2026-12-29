@@ -2,9 +2,9 @@
 
 //////////////////////////////////
 #include <hdwallet/AddressBook.h>
+#include "Common/StringTools.h"
 //////////////////////////////////
 
-#include <boost/algorithm/string.hpp>
 
 #ifndef MSVC
 #include <fstream>
@@ -27,7 +27,7 @@ const std::string getAddressBookName(AddressBook addressBook)
                   << InformationMsg("give this address book entry?: ");
 
         std::getline(std::cin, friendlyName);
-        boost::algorithm::trim(friendlyName);
+        Common::trim(friendlyName);
 
         const auto it = std::find(addressBook.begin(), addressBook.end(),
                             AddressBookEntry(friendlyName));
@@ -56,7 +56,7 @@ const Maybe<const std::string> getAddressBookAddress()
         std::cout << InformationMsg("What address does this user have?: ");
 
         std::getline(std::cin, transferAddr);
-        boost::algorithm::trim(transferAddr);
+        Common::trim(transferAddr);
 
         if (transferAddr == "cancel")
         {
@@ -136,7 +136,7 @@ const Maybe<const AddressBookEntry> getAddressBookEntry(AddressBook addressBook)
                   << InformationMsg("address book?: ");
 
         std::getline(std::cin, friendlyName);
-        boost::algorithm::trim(friendlyName);
+        Common::trim(friendlyName);
 
         if (friendlyName == "cancel")
         {
@@ -244,7 +244,7 @@ void deleteFromAddressBook()
                   << InformationMsg("delete?: ");
 
         std::getline(std::cin, friendlyName);
-        boost::algorithm::trim(friendlyName);
+        Common::trim(friendlyName);
 
         if (friendlyName == "cancel")
         {
@@ -334,7 +334,7 @@ void listAddressBook()
 
 AddressBook getAddressBook()
 {
-    AddressBook addressBook = boost::value_initialized<decltype(addressBook)>();
+    AddressBook addressBook = decltype(addressBook){};
 
     std::ifstream input(WalletConfig::addressBookFilename);
 

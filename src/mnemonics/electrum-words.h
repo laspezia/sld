@@ -14,7 +14,7 @@
 #define ELECTRUM_WORDS_H
 
 #include <string>
-#include <boost/algorithm/string.hpp>
+#include "Common/StringTools.h"
 #include <cstdint>
 #include <map>
 #include <iostream>
@@ -177,7 +177,7 @@ namespace crypto
 
       std::vector<std::string> words;
 
-      words = boost::split(words, mnemonic_phrase, ::isspace);
+      words = Common::split(mnemonic_phrase, " \t\r\n");
 
       if (words.size() != mnemonic_phrase_length)
       {

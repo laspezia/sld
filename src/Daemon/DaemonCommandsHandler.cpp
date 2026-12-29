@@ -3,8 +3,8 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <boost/format.hpp>
 #include <ctime>
+#include "Common/StringTools.h"
 
 #include "DaemonCommandsHandler.h"
 
@@ -65,7 +65,7 @@ std::string DaemonCommandsHandler::get_commands_str()
   ss << CryptoNote::CRYPTONOTE_NAME << " " << PROJECT_VERSION_LONG << ENDL;
   ss << "Commands: " << ENDL;
   std::string usage = m_consoleHandler.getUsage();
-  boost::replace_all(usage, "\n", "\n  ");
+  Common::replaceAll(usage, "\n", "\n  ");
   usage.insert(0, "  ");
   ss << usage << ENDL;
   return ss.str();
@@ -258,9 +258,7 @@ bool DaemonCommandsHandler::print_stat(const std::vector<std::string>& args) {
   if (args.empty()) {
     height = maxHeight;
   } else {
-    try {
-      height = boost::lexical_cast<uint32_t>(args.front());
-    } catch (boost::bad_lexical_cast&) {
+    if (!Common::fromString(args.front(), height)) {
       Crypto::Hash block_hash;
       if (!parse_hash256(args.front(), block_hash) || !m_core.getBlockHeight(block_hash, height)) {
         return false;
@@ -305,10 +303,10 @@ bool DaemonCommandsHandler::print_block(const std::vector<std::string> &args) {
   }
 
   const std::string &arg = args.front();
-  try {
-    uint32_t height = boost::lexical_cast<uint32_t>(arg);
+  uint32_t height = 0;
+  if (Common::fromString(arg, height)) {
     print_block_by_height(height);
-  } catch (boost::bad_lexical_cast &) {
+  } else {
     print_block_by_hash(arg);
   }
 

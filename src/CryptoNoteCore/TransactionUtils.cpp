@@ -20,7 +20,7 @@ bool checkInputsKeyimagesDiff(const CryptoNote::TransactionPrefix& tx) {
   std::unordered_set<Crypto::KeyImage> ki;
   for (const auto& in : tx.inputs) {
     if (in.type() == typeid(KeyInput)) {
-      if (!ki.insert(boost::get<KeyInput>(in).keyImage).second)
+      if (!ki.insert(std::get<KeyInput>(in).keyImage).second)
         return false;
     }
   }
@@ -31,21 +31,21 @@ bool checkInputsKeyimagesDiff(const CryptoNote::TransactionPrefix& tx) {
 
 size_t getRequiredSignaturesCount(const TransactionInput& in) {
   if (in.type() == typeid(KeyInput)) {
-    return boost::get<KeyInput>(in).outputIndexes.size();
+    return std::get<KeyInput>(in).outputIndexes.size();
   }
   if (in.type() == typeid(MultisignatureInput)) {
-    return boost::get<MultisignatureInput>(in).signatureCount;
+    return std::get<MultisignatureInput>(in).signatureCount;
   }
   return 0;
 }
 
 uint64_t getTransactionInputAmount(const TransactionInput& in) {
   if (in.type() == typeid(KeyInput)) {
-    return boost::get<KeyInput>(in).amount;
+    return std::get<KeyInput>(in).amount;
   }
   if (in.type() == typeid(MultisignatureInput)) {
     // TODO calculate interest
-    return boost::get<MultisignatureInput>(in).amount;
+    return std::get<MultisignatureInput>(in).amount;
   }
   return 0;
 }
@@ -130,13 +130,13 @@ bool findOutputsToAccount(const CryptoNote::TransactionPrefix& transaction, cons
   for (const TransactionOutput& o : transaction.outputs) {
     assert(o.target.type() == typeid(KeyOutput) || o.target.type() == typeid(MultisignatureOutput));
     if (o.target.type() == typeid(KeyOutput)) {
-      if (is_out_to_acc(keys, boost::get<KeyOutput>(o.target), derivation, keyIndex)) {
+      if (is_out_to_acc(keys, std::get<KeyOutput>(o.target), derivation, keyIndex)) {
         out.push_back(outputIndex);
         amount += o.amount;
       }
       ++keyIndex;
     } else if (o.target.type() == typeid(MultisignatureOutput)) {
-      const auto& target = boost::get<MultisignatureOutput>(o.target);
+      const auto& target = std::get<MultisignatureOutput>(o.target);
       for (const auto& key : target.keys) {
         if (isOutToKey(keys.address.spendPublicKey, key, derivation, static_cast<size_t>(outputIndex))) {
           out.push_back(outputIndex);

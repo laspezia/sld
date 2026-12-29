@@ -216,7 +216,7 @@ bool constructTransaction(
     tx.signatures.push_back(std::vector<Signature>());
     std::vector<Signature>& sigs = tx.signatures.back();
     sigs.resize(src_entr.outputs.size());
-    generate_ring_signature(tx_prefix_hash, boost::get<KeyInput>(tx.inputs[i]).keyImage, keys_ptrs,
+    generate_ring_signature(tx_prefix_hash, std::get<KeyInput>(tx.inputs[i]).keyImage, keys_ptrs,
       in_contexts[i].in_ephemeral.secretKey, src_entr.realOutput, sigs.data());
     i++;
   }
@@ -232,7 +232,7 @@ uint32_t get_block_height(const Block& b) {
   if (in.type() != typeid(BaseInput)) {
     return 0;
   }
-  return boost::get<BaseInput>(in).blockIndex;
+  return std::get<BaseInput>(in).blockIndex;
 }
 
 bool check_inputs_types_supported(const TransactionPrefix& tx) {
@@ -263,20 +263,20 @@ bool check_outs_valid(const TransactionPrefix& tx, std::string* error) {
         return false;
       }
 
-      if (!check_key(boost::get<KeyOutput>(out.target).key)) {
+      if (!check_key(std::get<KeyOutput>(out.target).key)) {
         if (error) {
           *error = "Output with invalid key";
         }
         return false;
       }
 //zz
-			if (keys_seen.find(boost::get<KeyOutput>(out.target).key) != keys_seen.end()) {
+			if (keys_seen.find(std::get<KeyOutput>(out.target).key) != keys_seen.end()) {
 				
 				if (error) {*error = "The same output target is present more than once";}				
 				return false;
 			}
 			
-			keys_seen.insert(boost::get<KeyOutput>(out.target).key);
+			keys_seen.insert(std::get<KeyOutput>(out.target).key);
 //zz    
 	} else if (out.target.type() == typeid(MultisignatureOutput)) {
       if (tx.version < TRANSACTION_VERSION_2) {
@@ -284,7 +284,7 @@ bool check_outs_valid(const TransactionPrefix& tx, std::string* error) {
         return false;
       }
 
-      const MultisignatureOutput& multisignatureOutput = ::boost::get<MultisignatureOutput>(out.target);
+      const MultisignatureOutput& multisignatureOutput = std::get<MultisignatureOutput>(out.target);
       if (multisignatureOutput.requiredSignatureCount > multisignatureOutput.keys.size()) {
         if (error) {
           *error = "Multisignature output with invalid required signature count";
@@ -322,7 +322,7 @@ bool checkMultisignatureInputsDiff(const TransactionPrefix& tx) {
   std::set<std::pair<uint64_t, uint32_t>> inputsUsage;
   for (const auto& inv : tx.inputs) {
     if (inv.type() == typeid(MultisignatureInput)) {
-      const MultisignatureInput& in = ::boost::get<MultisignatureInput>(inv);
+      const MultisignatureInput& in = std::get<MultisignatureInput>(inv);
       if (!inputsUsage.insert(std::make_pair(in.amount, in.outputIndex)).second) {
         return false;
       }
@@ -333,10 +333,10 @@ bool checkMultisignatureInputsDiff(const TransactionPrefix& tx) {
 
 bool hasDepositTerm(const TransactionPrefix& tx) {
   const auto depositInput = [](const TransactionInput& in) {
-    return in.type() == typeid(MultisignatureInput) && ::boost::get<MultisignatureInput>(in).term != 0;
+    return in.type() == typeid(MultisignatureInput) && std::get<MultisignatureInput>(in).term != 0;
   };
   const auto depositOutput = [](const TransactionOutput& out) {
-    return out.target.type() == typeid(MultisignatureOutput) && ::boost::get<MultisignatureOutput>(out.target).term != 0;
+    return out.target.type() == typeid(MultisignatureOutput) && std::get<MultisignatureOutput>(out.target).term != 0;
   };
 
   return std::any_of(tx.inputs.begin(), tx.inputs.end(), depositInput) ||
@@ -350,7 +350,7 @@ bool hasDuplicateRingMembers(const TransactionPrefix& tx) {
       return false;
     }
 
-    const auto& offsets = ::boost::get<KeyInput>(in).outputIndexes;
+    const auto& offsets = std::get<KeyInput>(in).outputIndexes;
     return offsets.size() > 1 && std::find(offsets.begin() + 1, offsets.end(), 0u) != offsets.end();
   });
 }
@@ -366,10 +366,10 @@ bool check_inputs_overflow(const TransactionPrefix &tx) {
     uint64_t amount = 0;
 
     if (in.type() == typeid(KeyInput)) {
-      amount = boost::get<KeyInput>(in).amount;
+      amount = std::get<KeyInput>(in).amount;
     } else if (in.type() == typeid(MultisignatureInput)) {
-      amount = boost::get<MultisignatureInput>(in).amount;
-      if (boost::get<MultisignatureInput>(in).term != 0) {
+      amount = std::get<MultisignatureInput>(in).amount;
+      if (std::get<MultisignatureInput>(in).term != 0) {
         uint64_t hi;
         uint64_t lo = mul128(amount, 1, &hi);//$$ - deposit shit was here
         uint64_t maxInterestHi;
@@ -454,14 +454,14 @@ bool lookup_acc_outs(const AccountKeys& acc, const Transaction& tx, const Public
   for (const TransactionOutput& o : tx.outputs) {
     assert(o.target.type() == typeid(KeyOutput) || o.target.type() == typeid(MultisignatureOutput));
     if (o.target.type() == typeid(KeyOutput)) {
-      if (is_out_to_acc(acc, boost::get<KeyOutput>(o.target), derivation, keyIndex)) {
+      if (is_out_to_acc(acc, std::get<KeyOutput>(o.target), derivation, keyIndex)) {
         outs.push_back(outputIndex);
         money_transfered += o.amount;
       }
 
       ++keyIndex;
     } else if (o.target.type() == typeid(MultisignatureOutput)) {
-      keyIndex += boost::get<MultisignatureOutput>(o.target).keys.size();
+      keyIndex += std::get<MultisignatureOutput>(o.target).keys.size();
     }
 
     ++outputIndex;
@@ -512,10 +512,10 @@ bool get_inputs_money_amount(const Transaction& tx, uint64_t& money) {
 		uint64_t amount = 0;
 
 		if (in.type() == typeid(KeyInput)) {
-			amount = boost::get<KeyInput>(in).amount;
+			amount = std::get<KeyInput>(in).amount;
 		}
 		else if (in.type() == typeid(MultisignatureInput)) {
-			amount = boost::get<MultisignatureInput>(in).amount;
+			amount = std::get<MultisignatureInput>(in).amount;
 		}
 
 		money += amount;
@@ -541,30 +541,25 @@ bool get_aux_block_header_hash(const Block& b, Hash& res) {
 	return getObjectHash(blob, res);
 }
 // --------------------------------////////////////////
-bool get_block_longhash(cn_context &context, const Block& b, Hash& res) {
-  BinaryArray bd;
-  
-  if (b.majorVersion < BLOCK_MAJOR_VERSION_3) {
-    if (!get_block_hashing_blob(b, bd)) {
-      return false;
-    }
-  } else if (b.majorVersion >= BLOCK_MAJOR_VERSION_3) {
-    if (!getRootBlockHashingBlob(b, bd)) {
-      return false;
-    }
-  } else {
+bool getProofOfWorkBlob(const Block& block, BinaryArray& blob) {
+  return block.majorVersion < BLOCK_MAJOR_VERSION_3 ? get_block_hashing_blob(block, blob) : getRootBlockHashingBlob(block, blob);
+}
+
+void computeProofOfWork(cn_context& context, const BinaryArray& blob, Hash& result) {
+#ifdef QCC_CODEBASE
+  nebbiolo_slow_hash(blob.data(), blob.size(), result);
+#else
+  cn_slow_hash(context, blob.data(), blob.size(), result);
+#endif
+}
+
+bool get_block_longhash(cn_context& context, const Block& block, Hash& result) {
+  BinaryArray blob;
+  if (!getProofOfWorkBlob(block, blob)) {
     return false;
   }
-  
-//zz
-#ifdef QCC_CODEBASE
-	nebbiolo_slow_hash(bd.data(), bd.size(), res);
-#else
-	cn_slow_hash(context, bd.data(), bd.size(), res);
-#endif
-//zz 
-
-	return true;
+  computeProofOfWork(context, blob, result);
+  return true;
 }
 // --------------------------------////////////////////
 std::vector<uint32_t> relative_output_offsets_to_absolute(const std::vector<uint32_t>& off) {

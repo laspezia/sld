@@ -4,7 +4,7 @@
 #pragma once
 
 #include <vector>
-#include <boost/variant.hpp>
+#include "Common/Variant.h"
 #include "crypto/rctTypes.h"
 #include "CryptoTypes.h"
 ////////////////////////////////////////////////////////////////////////////
@@ -38,9 +38,9 @@ struct MultisignatureOutput {
   uint32_t term;
 };
 ////////////////////////////////////////////////////////////////////////////
-typedef boost::variant<BaseInput, KeyInput, MultisignatureInput> TransactionInput;
+typedef Common::Variant<BaseInput, KeyInput, MultisignatureInput> TransactionInput;
 
-typedef boost::variant<KeyOutput, MultisignatureOutput> TransactionOutputTarget;
+typedef Common::Variant<KeyOutput, MultisignatureOutput> TransactionOutputTarget;
 ////////////////////////////////////////////////////////////////////////////
 struct TransactionOutput {
   uint64_t amount;

@@ -202,7 +202,7 @@ bool TransfersConsumer::onNewBlocks(const CompleteBlock* blocks, uint32_t startH
     for( uint32_t i = 0; i < count && !stopProcessing; ++i) {
       const auto& block = blocks[i].block;
 
-      if (!block.is_initialized()) {
+      if (!block.has_value()) {
         continue;
       }
 

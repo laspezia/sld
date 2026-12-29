@@ -11,7 +11,7 @@
 
 #include "CryptoTypes.h"
 
-#include <boost/variant.hpp>
+#include "Common/Variant.h"
 
 namespace CryptoNote {
 
@@ -34,7 +34,7 @@ struct TransactionOutputDetails {
   uint64_t amount;
   uint32_t globalIndex;
 
-  boost::variant<
+  Common::Variant<
     TransactionOutputToKeyDetails,
     TransactionOutputMultisignatureDetails> output;
 };
@@ -63,7 +63,7 @@ struct TransactionInputMultisignatureDetails {
 struct TransactionInputDetails {
   uint64_t amount;
 
-  boost::variant<
+  Common::Variant<
     TransactionInputGenerateDetails,
     TransactionInputToKeyDetails,
     TransactionInputMultisignatureDetails> input;

@@ -28,7 +28,7 @@ soldo_library(P2P CryptoNoteProtocol P2p)
 soldo_library(Rpc Rpc)
 soldo_library(BlockchainExplorer BlockchainExplorer)
 
-target_link_libraries(Common PUBLIC ${Boost_LIBRARIES} Threads::Threads)
+target_link_libraries(Common PUBLIC Threads::Threads)
 target_link_libraries(Logging PUBLIC Common)
 target_link_libraries(Crypto PUBLIC argon2-static Common)
 target_link_libraries(System PUBLIC Common)

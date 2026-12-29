@@ -3,6 +3,7 @@
 // --------------------------------
 
 #include "ConsoleHandler.h"
+#include "Common/StringTools.h"
 
 #include <iostream>
 #include <iomanip>
@@ -20,7 +21,6 @@
 	#include <stdio.h>
 #endif
 
-#include <boost/algorithm/string.hpp>
 // --------------------------------
 
 using Common::Console::Color;
@@ -285,7 +285,7 @@ void ConsoleHandler::handlerThread() {
         break;
       }
 
-      boost::algorithm::trim(line);
+      Common::trim(line);
       if (!line.empty()) {
         handleCommand(line);
       }

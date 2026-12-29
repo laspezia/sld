@@ -9,7 +9,7 @@
 #include <vector>
 #include <string>
 
-#include <boost/program_options.hpp>
+#include "Common/ProgramOptions.h"
 #include "P2pProtocolTypes.h"
 
 namespace CryptoNote {
@@ -17,9 +17,9 @@ namespace CryptoNote {
 class NetNodeConfig {
 public:
   NetNodeConfig();
-  static void initOptions(boost::program_options::options_description& desc);
+  static void initOptions(Common::ProgramOptions::options_description& desc);
   // false: an address in the options cannot be read, the reason is in getError()
-  [[nodiscard]] bool init(const boost::program_options::variables_map& vm);
+  [[nodiscard]] bool init(const Common::ProgramOptions::variables_map& vm);
   const std::string& getError() const { return error; }
 
   std::string getP2pStateFilename() const;

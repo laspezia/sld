@@ -7,7 +7,7 @@
 
 #include <string>
 
-#include <boost/program_options.hpp>
+#include "Common/ProgramOptions.h"
 
 namespace CryptoNote {
 
@@ -15,11 +15,12 @@ class CoreConfig {
 public:
   CoreConfig();
 
-  static void initOptions(boost::program_options::options_description& desc);
-  void init(const boost::program_options::variables_map& options);
+  static void initOptions(Common::ProgramOptions::options_description& desc);
+  void init(const Common::ProgramOptions::variables_map& options);
 
   std::string configFolder;
   bool configFolderDefaulted = true;
+  unsigned checkThreads = 0;  // 0 - half of what the processor has
 };
 
 } //namespace CryptoNote

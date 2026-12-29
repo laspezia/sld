@@ -139,11 +139,11 @@ TransactionTypes::InputType TransactionPrefixImpl::getInputType(size_t index) co
 }
 
 void TransactionPrefixImpl::getInput(size_t index, KeyInput& input) const {
-  input = boost::get<KeyInput>(getInputChecked(m_txPrefix, index, TransactionTypes::InputType::Key));
+  input = std::get<KeyInput>(getInputChecked(m_txPrefix, index, TransactionTypes::InputType::Key));
 }
 
 void TransactionPrefixImpl::getInput(size_t index, MultisignatureInput& input) const {
-  input = boost::get<MultisignatureInput>(getInputChecked(m_txPrefix, index, TransactionTypes::InputType::Multisignature));
+  input = std::get<MultisignatureInput>(getInputChecked(m_txPrefix, index, TransactionTypes::InputType::Multisignature));
 }
 
 size_t TransactionPrefixImpl::getOutputCount() const {
@@ -161,13 +161,13 @@ TransactionTypes::OutputType TransactionPrefixImpl::getOutputType(size_t index) 
 
 void TransactionPrefixImpl::getOutput(size_t index, KeyOutput& output, uint64_t& amount) const {
   const auto& out = getOutputChecked(m_txPrefix, index, TransactionTypes::OutputType::Key);
-  output = boost::get<KeyOutput>(out.target);
+  output = std::get<KeyOutput>(out.target);
   amount = out.amount;
 }
 
 void TransactionPrefixImpl::getOutput(size_t index, MultisignatureOutput& output, uint64_t& amount) const {
   const auto& out = getOutputChecked(m_txPrefix, index, TransactionTypes::OutputType::Multisignature);
-  output = boost::get<MultisignatureOutput>(out.target);
+  output = std::get<MultisignatureOutput>(out.target);
   amount = out.amount;
 }
 

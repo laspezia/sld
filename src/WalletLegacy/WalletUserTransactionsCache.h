@@ -5,8 +5,8 @@
 
 #include <deque>
 
-#include <boost/functional/hash.hpp>
 
+#include "Common/HashCombine.h"
 #include "crypto/hash.h"
 #include "IWalletLegacy.h"
 #include "ITransfersContainer.h"
@@ -25,8 +25,8 @@ namespace std {
   struct hash<std::tuple<Crypto::Hash, uint32_t>> {
     size_t operator()(const std::tuple<Crypto::Hash, uint32_t>& item) const {
       size_t hash = 0;
-      boost::hash_combine(hash, std::get<0>(item));
-      boost::hash_combine(hash, std::get<1>(item));
+      Common::hashCombine(hash, std::get<0>(item));
+      Common::hashCombine(hash, std::get<1>(item));
       return hash;
     }
   };
@@ -123,7 +123,7 @@ private:
   typedef std::vector<WalletLegacyTransaction> UserTransactions;
   typedef std::vector<DepositInfo> UserDeposits;
   using Offset = UserTransactions::size_type;
-  using UserPaymentIndex = std::unordered_map<PaymentId, std::vector<Offset>, boost::hash<PaymentId>>;
+  using UserPaymentIndex = std::unordered_map<PaymentId, std::vector<Offset>>;
 
   void rebuildPaymentsIndex();
   void pushToPaymentsIndex(const PaymentId& paymentId, Offset distance);

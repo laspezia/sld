@@ -5,7 +5,7 @@
 #include "Common/PathTools.h"
 
 #include <fstream>
-#include <boost/filesystem.hpp>
+#include <filesystem>
 // --------------------------------
 using namespace CryptoNote;
 // --------------------------------
@@ -100,42 +100,29 @@ void WalletHelper::IWalletRemoveObserverGuard::removeObserver() {
 // --------------------------------
 void WalletHelper::storeWallet_7111WL(CryptoNote::IWalletLegacy& wallet, const std::string& walletFilename, bool save_cache) {
 
-	boost::filesystem::path tempFile = boost::filesystem::unique_path(walletFilename + ".tmp.%%%%-%%%%");
+	// The new file is written next to the old one and takes its place only when it is complete: whatever happens, there is a wallet.
+	const std::filesystem::path newFile = walletFilename + ".new";
+	std::error_code saveError;
+	{
+		std::ofstream file;
+		openOutputFileStream(newFile.string(), file);
+		saveError = walletSaveWrapper_711WL(wallet, file, true, save_cache);
 
-	if (boost::filesystem::exists(walletFilename)) {
-		boost::filesystem::rename(walletFilename, tempFile);
-	}
-
-  std::ofstream file;
-  
-	try {
-		openOutputFileStream(walletFilename, file);
-	} catch (std::exception&) {
-		if (boost::filesystem::exists(tempFile)) {
-			boost::filesystem::rename(tempFile, walletFilename);
-		}		
-		throw;
-	}
-	// we need to store details and cache
-	//std::error_code saveError = walletSaveWrapper_711WL(wallet, file, true, true);
-	std::error_code saveError = walletSaveWrapper_711WL(wallet, file, true, save_cache);
-  
-	// A full disk shows up only here, and the previous file is about to be deleted.
-	file.close();
-	if (!saveError && !file) {
-		saveError = std::make_error_code(std::io_errc::stream);
-	}
-
-	if (saveError) {
-		boost::filesystem::remove(walletFilename);
-		if (boost::filesystem::exists(tempFile)) {
-			boost::filesystem::rename(tempFile, walletFilename);
+		// A full disk shows up only here
+		file.close();
+		if (!saveError && !file) {
+			saveError = std::make_error_code(std::io_errc::stream);
 		}
+	}
+
+	if (!saveError) {
+		std::filesystem::rename(newFile, walletFilename, saveError);
+	}
+	if (saveError) {
+		std::error_code ignore;
+		std::filesystem::remove(newFile, ignore);
 		throw std::system_error(saveError);
 	}
-
-	boost::system::error_code ignore;
-	boost::filesystem::remove(tempFile, ignore);
 }
 // --------------------------------
 // --------------------------------

@@ -10,12 +10,8 @@
 #include <sstream>
 #include <thread>
 
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
-#include <boost/filesystem.hpp>
-#include <boost/limits.hpp>
-#include <boost/utility/value_init.hpp>
+#include <filesystem>
+#include <limits>
 
 #include "crypto/crypto.h"
 #include "Common/CommandLine.h"
@@ -34,7 +30,7 @@ namespace CryptoNote
     m_currency(currency),
     logger(log, "miner"),
     m_stop(true),
-    m_template(boost::value_initialized<Block>()),
+    m_template(Block{}),
     m_template_no(0),
     m_diffic(0),
     m_handler(handler),
@@ -92,7 +88,7 @@ namespace CryptoNote
   // --------------------------------
 
   bool miner::request_block_template() {
-    Block bl = boost::value_initialized<Block>();
+    Block bl = Block{};
     difficulty_type di = 0;
     uint32_t height;
     CryptoNote::BinaryArray extra_nonce;
@@ -168,18 +164,18 @@ void miner::merge_hr(){
         return false; 
       }
       std::vector<std::string> extra_vec;
-      boost::split(extra_vec, buff, boost::is_any_of("\n"), boost::token_compress_on );
+      extra_vec = Common::split(buff, "\n", true);
       m_extra_messages.resize(extra_vec.size());
       for(size_t i = 0; i != extra_vec.size(); i++) {
-        boost::algorithm::trim(extra_vec[i]);
+        Common::trim(extra_vec[i]);
         if(!extra_vec[i].size())
           continue;
         BinaryArray ba = Common::asBinaryArray(Common::base64Decode(extra_vec[i]));
         if(buff != "0")
           m_extra_messages[i] = ba;
       }
-      m_config_folder_path = boost::filesystem::path(config.extraMessages).parent_path().string();
-      m_config = boost::value_initialized<decltype(m_config)>();
+      m_config_folder_path = std::filesystem::path(config.extraMessages).parent_path().string();
+      m_config = decltype(m_config){};
 
       std::string filebuf;
       if (Common::loadFileToString(m_config_folder_path + "/" + CryptoNote::parameters::MINER_CONFIG_FILE_NAME, filebuf)) {

@@ -5,7 +5,6 @@
 #include <hdwallet/Transfer.h>
 ///////////////////////////////
 
-#include <boost/algorithm/string.hpp>
 
 #include <Common/StringTools.h>
 
@@ -40,9 +39,9 @@ namespace WalletErrors
 
 bool parseAmount(std::string strAmount, uint64_t &amount)
 {
-    boost::algorithm::trim(strAmount);
+    Common::trim(strAmount);
     /* If the user entered thousand separators, remove them */
-    boost::erase_all(strAmount, ",");
+    Common::replaceAll(strAmount, ",", "");
 
     const size_t pointIndex = strAmount.find_first_of('.');
     const size_t numDecimalPlaces = WalletConfig::numDecimalPlaces;
@@ -716,7 +715,7 @@ Maybe<std::string> getDestinationAddress()
                   << InformationMsg("transfer to?: ");
 
         std::getline(std::cin, transferAddr);
-        boost::algorithm::trim(transferAddr);
+        Common::trim(transferAddr);
 
         if (transferAddr == "cancel")
         {

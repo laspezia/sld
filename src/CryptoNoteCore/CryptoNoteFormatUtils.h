@@ -5,7 +5,6 @@
 
 #pragma once
 
-#include <boost/utility/value_init.hpp>
 
 #include "CryptoNoteBasic.h"
 #include "CryptoNoteSerialization.h"
@@ -35,7 +34,7 @@ struct TransactionDestinationEntry {
   uint64_t amount;                    //money
   AccountPublicAddress addr;          //destination address
 
-  TransactionDestinationEntry() : amount(0), addr(boost::value_initialized<AccountPublicAddress>()) {}
+  TransactionDestinationEntry() : amount(0), addr(AccountPublicAddress{}) {}
   TransactionDestinationEntry(uint64_t amount, const AccountPublicAddress &addr) : amount(amount), addr(addr) {}
 };
 
@@ -74,6 +73,9 @@ bool getRootBlockHashingBlob(const Block& b, BinaryArray& blob);
 bool get_aux_block_header_hash(const Block& b, Crypto::Hash& res);
 bool get_block_hash(const Block& b, Crypto::Hash& res);
 Crypto::Hash get_block_hash(const Block& b);
+// The bytes whose slow hash is the proof of work
+bool getProofOfWorkBlob(const Block& block, BinaryArray& blob);
+void computeProofOfWork(Crypto::cn_context& context, const BinaryArray& blob, Crypto::Hash& result);
 bool get_block_longhash(Crypto::cn_context &context, const Block& b, Crypto::Hash& res);
 bool get_inputs_money_amount(const Transaction& tx, uint64_t& money);
 uint64_t get_outs_money_amount(const Transaction& tx);

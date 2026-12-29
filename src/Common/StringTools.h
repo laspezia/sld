@@ -98,9 +98,16 @@ bool saveStringToFile(const std::string& filepath, const std::string& buf);
 
 
 std::string base64Decode(std::string const& encoded_string);
+std::string base64Encode(const std::string& data);
 
-std::string ipAddressToString(uint32_t ip);
-bool parseIpAddressAndPort(uint32_t& ip, uint32_t& port, const std::string& addr);
+// Takes the spaces off both ends
+void trim(std::string& text);
+void replaceAll(std::string& text, const std::string& from, const std::string& to);
+// Any of the separators divides the text. Without the empty parts, several of them in a row count as one
+std::vector<std::string> split(const std::string& text, const std::string& separators, bool skipEmpty = false);
+
+uint32_t crc32(const std::string& data);
+
 
 std::string timeIntervalToString(uint64_t intervalInSeconds);
 

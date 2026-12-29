@@ -30,7 +30,7 @@ namespace CryptoNote {
     return bindIp + ":" + std::to_string(bindPort);
   }
   
-void RpcServerConfig::initOptions(boost::program_options::options_description& desc) {
+void RpcServerConfig::initOptions(Common::ProgramOptions::options_description& desc) {
 	command_line::add_arg(desc, arg_rpc_bind_ip);
 	command_line::add_arg(desc, arg_rpc_bind_port);
 //$$$$
@@ -41,7 +41,7 @@ void RpcServerConfig::initOptions(boost::program_options::options_description& d
 //$$$$	
 }
 //$$$$
-void RpcServerConfig::init(const boost::program_options::variables_map& vm)  {
+void RpcServerConfig::init(const Common::ProgramOptions::variables_map& vm)  {
 	bindIp = command_line::get_arg(vm, arg_rpc_bind_ip);
 	bindPort = command_line::get_arg(vm, arg_rpc_bind_port);
 	is_public_node = command_line::get_arg(vm, arg_public_node);

@@ -4,7 +4,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "HttpServer.h"
-#include <boost/scope_exit.hpp>
+
+#include "Common/StringTools.h"
+#include "Common/ScopeExit.h"
 
 #include <HTTP/HttpParser.h>
 #include <System/InterruptedException.h>
@@ -15,33 +17,6 @@
 using namespace Logging;
 
 namespace {
-std::string base64Encode(const std::string& data) {
-  static const char* encodingTable = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const size_t resultSize = 4 * ((data.size() + 2) / 3);
-  std::string result;
-  result.reserve(resultSize);
-
-  for (size_t i = 0; i < data.size(); i += 3) {
-    size_t a = static_cast<size_t>(data[i]);
-    size_t b = i + 1 < data.size() ? static_cast<size_t>(data[i + 1]) : 0;
-    size_t c = i + 2 < data.size() ? static_cast<size_t>(data[i + 2]) : 0;
-
-    result.push_back(encodingTable[a >> 2]);
-    result.push_back(encodingTable[((a & 0x3) << 4) | (b >> 4)]);
-    if (i + 1 < data.size()) {
-      result.push_back(encodingTable[((b & 0xF) << 2) | (c >> 6)]);
-      if (i + 2 < data.size()) {
-        result.push_back(encodingTable[c & 0x3F]);
-      }
-    }
-  }
-
-  while (result.size() != resultSize) {
-    result.push_back('=');
-  }
-
-  return result;
-}
 
 const size_t MAX_CONNECTIONS = 200;
 
@@ -70,7 +45,7 @@ void HttpServer::start(const std::string& address, uint16_t port, const std::str
   workingContextGroup.spawn(std::bind(&HttpServer::acceptLoop, this));
 
   if (!user.empty() || !password.empty()) {
-    m_credentials = base64Encode(user + ":" + password);
+    m_credentials = Common::base64Encode(user + ":" + password);
   }
 }
 
@@ -96,8 +71,7 @@ void HttpServer::acceptLoop() {
     }
 
     m_connections.insert(&connection);
-    BOOST_SCOPE_EXIT_ALL(this, &connection) { 
-      m_connections.erase(&connection); };
+    Tools::ScopeExit forget([this, &connection] { m_connections.erase(&connection); });
 
     auto addr = connection.getPeerAddressAndPort();
 

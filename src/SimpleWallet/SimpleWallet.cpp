@@ -13,11 +13,9 @@
 #include <set>
 #include <sstream>
 
-#include <boost/bind.hpp>
-#include <boost/lexical_cast.hpp>
-#include <boost/program_options.hpp>
-#include <boost/algorithm/string.hpp>
-#include <boost/filesystem.hpp>
+#include <functional>
+#include "Common/ProgramOptions.h"
+#include <filesystem>
 
 #include "Common/CommandLine.h"
 #include "Common/SignalHandler.h"
@@ -55,7 +53,7 @@ using namespace CryptoNote;
 using namespace Logging;
 using Common::JsonValue;
 
-namespace po = boost::program_options;
+namespace po = Common::ProgramOptions;
 
 #define EXTENDED_LOGS_FILE "wallet_details.log"
 #undef ERROR
@@ -65,7 +63,7 @@ namespace {
 
 const command_line::arg_descriptor<std::string> arg_wallet_file = { "wallet-file", "Use wallet <arg>", "" };
 const command_line::arg_descriptor<std::string> arg_generate_new_wallet = { "generate-new-wallet", "Generate new wallet and save it to <arg>", "" };
-const command_line::arg_descriptor<std::string> arg_daemon_address = { "daemon-address", "Use daemon instance at <host>:<port>", "" };
+const command_line::arg_descriptor<std::string> arg_daemon_address = { "daemon-address", "Use daemon instance at [<user>:<password>@]<host>:<port>", "" };
 const command_line::arg_descriptor<std::string> arg_daemon_host = { "daemon-host", "Use daemon instance at host <arg> instead of localhost", "" };
 const command_line::arg_descriptor<std::string> arg_password = { "password", "Wallet password", "", true };
 const command_line::arg_descriptor<uint16_t> arg_daemon_port = { "daemon-port", "Use daemon instance at port <arg> instead of 33711", 0 };
@@ -98,34 +96,10 @@ std::string input_line(const std::string& prompt)
     std::getline(std::cin, buf);
 
      
-	boost::algorithm::trim(buf);
+	Common::trim(buf);
 	//epee::string_tools::trim(buf);
 	return buf;
  }
-
-bool parseUrlAddress(const std::string& url, std::string& address, uint16_t& port) {
-  auto pos = url.find("://");
-  size_t addrStart = 0;
-
-  if (pos != std::string::npos) {
-    addrStart = pos + 3;
-  }
-
-  auto addrEnd = url.find(':', addrStart);
-
-  if (addrEnd != std::string::npos) {
-    auto portEnd = url.find('/', addrEnd);
-    port = Common::fromString<uint16_t>(url.substr(
-      addrEnd + 1, portEnd == std::string::npos ? std::string::npos : portEnd - addrEnd - 1));
-  } else {
-    addrEnd = url.find('/');
-    port = 80;
-  }
-
-  address = url.substr(addrStart, addrEnd - addrStart);
-  return true;
-}
-
 
 inline std::string interpret_rpc_response(bool ok, const std::string& status) {
   std::string err;
@@ -320,12 +294,12 @@ std::string tryToOpenWalletOrLoadKeysOrThrow(LoggerRef& logger, std::unique_ptr<
   std::string keys_file, walletFileName;
   WalletHelper::prepareFileNames(walletFile, keys_file, walletFileName);
 
-  boost::system::error_code ignore;
-  bool keysExists = boost::filesystem::exists(keys_file, ignore);
-  bool walletExists = boost::filesystem::exists(walletFileName, ignore);
-  if (!walletExists && !keysExists && boost::filesystem::exists(walletFile, ignore)) {
-    boost::system::error_code renameEc;
-    boost::filesystem::rename(walletFile, walletFileName, renameEc);
+  std::error_code ignore;
+  bool keysExists = std::filesystem::exists(keys_file, ignore);
+  bool walletExists = std::filesystem::exists(walletFileName, ignore);
+  if (!walletExists && !keysExists && std::filesystem::exists(walletFile, ignore)) {
+    std::error_code renameEc;
+    std::filesystem::rename(walletFile, walletFileName, renameEc);
     if (renameEc) {
       throw std::runtime_error("failed to rename file '" + walletFile + "' to '" + walletFileName + "': " + renameEc.message());
     }
@@ -354,8 +328,8 @@ std::string tryToOpenWalletOrLoadKeysOrThrow(LoggerRef& logger, std::unique_ptr<
 	  
         std::stringstream ss;
         CryptoNote::importLegacyKeys(keys_file, password, ss);
-        boost::filesystem::rename(keys_file, keys_file + ".back");
-        boost::filesystem::rename(walletFileName, walletFileName + ".back");
+        std::filesystem::rename(keys_file, keys_file + ".back");
+        std::filesystem::rename(walletFileName, walletFileName + ".back");
 
         initError = initAndLoadWallet(*wallet, ss, password);
         if (initError) {
@@ -389,7 +363,7 @@ std::string tryToOpenWalletOrLoadKeysOrThrow(LoggerRef& logger, std::unique_ptr<
   
     std::stringstream ss;
     CryptoNote::importLegacyKeys(keys_file, password, ss);
-    boost::filesystem::rename(keys_file, keys_file + ".back");
+    std::filesystem::rename(keys_file, keys_file + ".back");
 
     WalletHelper::InitWalletResultObserver initObserver;
     std::future<std::error_code> f_initError = initObserver.initResult.get_future();
@@ -755,7 +729,7 @@ std::string simple_wallet::get_commands_str() {
   std::stringstream ss;
   ss << "Commands: " << ENDL;
   std::string usage = m_consoleHandler.getUsage();
-  boost::replace_all(usage, "\n", "\n  ");
+  Common::replaceAll(usage, "\n", "\n  ");
   usage.insert(0, "  ");
   ss << usage << ENDL;
   return ss.str();
@@ -780,33 +754,33 @@ simple_wallet::simple_wallet(System::Dispatcher& dispatcher, const CryptoNote::C
   m_refresh_progress_reporter(*this), 
   m_initResultPromise(nullptr),
   m_walletSynchronized(false) {
-  m_consoleHandler.setHandler("start_mining", boost::bind(&simple_wallet::start_mining, this, _1), "start_mining [<number_of_threads>] - Start mining in daemon");
-  m_consoleHandler.setHandler("stop_mining", boost::bind(&simple_wallet::stop_mining, this, _1), "Stop mining in daemon");
-  //m_consoleHandler.setHandler("refresh", boost::bind(&simple_wallet::refresh, this, _1), "Resynchronize transactions and balance");
-  m_consoleHandler.setHandler("balance", boost::bind(&simple_wallet::show_balance, this, _1), "Show current wallet's balance");
-  m_consoleHandler.setHandler("incoming", boost::bind(&simple_wallet::show_incoming_transfers, this, _1), "Show incoming transfers");
-  m_consoleHandler.setHandler("comments", boost::bind(&simple_wallet::listComments, this, _1), "Show all transaction's comments");
-  m_consoleHandler.setHandler("list", boost::bind(&simple_wallet::listTransfers, this, _1), "Show all known transfers");
-  m_consoleHandler.setHandler("payments", boost::bind(&simple_wallet::show_payments, this, _1), "payments <payment_id_1> [<payment_id_2> ... <payment_id_N>] - Show payments <payment_id_1>, ... <payment_id_N>");
-  m_consoleHandler.setHandler("top", boost::bind(&simple_wallet::show_blockchain_height, this, _1), "Show blockchain height");
-  m_consoleHandler.setHandler("bc_height", boost::bind(&simple_wallet::show_blockchain_height, this, _1), "Show blockchain height");
-  m_consoleHandler.setHandler("silent", boost::bind(&simple_wallet::silent_mode, this, _1), "Silent mode");
-  m_consoleHandler.setHandler("test", boost::bind(&simple_wallet::testing, this, _1), "Development tests");
-  m_consoleHandler.setHandler("transfer", boost::bind(&simple_wallet::transfer, this, _1),
+  m_consoleHandler.setHandler("start_mining", std::bind(&simple_wallet::start_mining, this, std::placeholders::_1), "start_mining [<number_of_threads>] - Start mining in daemon");
+  m_consoleHandler.setHandler("stop_mining", std::bind(&simple_wallet::stop_mining, this, std::placeholders::_1), "Stop mining in daemon");
+  //m_consoleHandler.setHandler("refresh", std::bind(&simple_wallet::refresh, this, std::placeholders::_1), "Resynchronize transactions and balance");
+  m_consoleHandler.setHandler("balance", std::bind(&simple_wallet::show_balance, this, std::placeholders::_1), "Show current wallet's balance");
+  m_consoleHandler.setHandler("incoming", std::bind(&simple_wallet::show_incoming_transfers, this, std::placeholders::_1), "Show incoming transfers");
+  m_consoleHandler.setHandler("comments", std::bind(&simple_wallet::listComments, this, std::placeholders::_1), "Show all transaction's comments");
+  m_consoleHandler.setHandler("list", std::bind(&simple_wallet::listTransfers, this, std::placeholders::_1), "Show all known transfers");
+  m_consoleHandler.setHandler("payments", std::bind(&simple_wallet::show_payments, this, std::placeholders::_1), "payments <payment_id_1> [<payment_id_2> ... <payment_id_N>] - Show payments <payment_id_1>, ... <payment_id_N>");
+  m_consoleHandler.setHandler("top", std::bind(&simple_wallet::show_blockchain_height, this, std::placeholders::_1), "Show blockchain height");
+  m_consoleHandler.setHandler("bc_height", std::bind(&simple_wallet::show_blockchain_height, this, std::placeholders::_1), "Show blockchain height");
+  m_consoleHandler.setHandler("silent", std::bind(&simple_wallet::silent_mode, this, std::placeholders::_1), "Silent mode");
+  m_consoleHandler.setHandler("test", std::bind(&simple_wallet::testing, this, std::placeholders::_1), "Development tests");
+  m_consoleHandler.setHandler("transfer", std::bind(&simple_wallet::transfer, this, std::placeholders::_1),
     "transfer <mixin_count> <addr_1> <amount_1> [<addr_2> <amount_2> ... <addr_N> <amount_N>] [-p payment_id] [-f fee]"
     " - Transfer <amount_1>,... <amount_N> to <address_1>,... <address_N>, respectively. "
     "<mixin_count> is the number of transactions yours is indistinguishable from (from 0 to maximum available)");
-  m_consoleHandler.setHandler("log", boost::bind(&simple_wallet::set_log, this, _1), "log <level> - Change current log level, <level> is a number 0-4");
-  m_consoleHandler.setHandler("address", boost::bind(&simple_wallet::print_address, this, _1), "Show current wallet's public address");
-  m_consoleHandler.setHandler("paper", boost::bind(&simple_wallet::paper, this, _1), "Show a new paper wallet data");
-  m_consoleHandler.setHandler("paper_prn", boost::bind(&simple_wallet::paper_prn, this, _1), "Save a new paper wallet data to a file");
-  m_consoleHandler.setHandler("keys", boost::bind(&simple_wallet::print_keys, this, _1), "Show current wallet's keys");
-  m_consoleHandler.setHandler("seed", boost::bind(&simple_wallet::print_seed, this, _1), "Show current wallet's recovery seed");
-  m_consoleHandler.setHandler("save", boost::bind(&simple_wallet::save, this, _1), "Save wallet synchronized data");
-  m_consoleHandler.setHandler("reset", boost::bind(&simple_wallet::reset, this, _1), "Discard cache data and start synchronizing from the start");
-  m_consoleHandler.setHandler("pass", boost::bind(&simple_wallet::change_password, this, _1), "Change password");
-  m_consoleHandler.setHandler("help", boost::bind(&simple_wallet::help, this, _1), "Show this help");
-  m_consoleHandler.setHandler("exit", boost::bind(&simple_wallet::exit, this, _1), "Close wallet");
+  m_consoleHandler.setHandler("log", std::bind(&simple_wallet::set_log, this, std::placeholders::_1), "log <level> - Change current log level, <level> is a number 0-4");
+  m_consoleHandler.setHandler("address", std::bind(&simple_wallet::print_address, this, std::placeholders::_1), "Show current wallet's public address");
+  m_consoleHandler.setHandler("paper", std::bind(&simple_wallet::paper, this, std::placeholders::_1), "Show a new paper wallet data");
+  m_consoleHandler.setHandler("paper_prn", std::bind(&simple_wallet::paper_prn, this, std::placeholders::_1), "Save a new paper wallet data to a file");
+  m_consoleHandler.setHandler("keys", std::bind(&simple_wallet::print_keys, this, std::placeholders::_1), "Show current wallet's keys");
+  m_consoleHandler.setHandler("seed", std::bind(&simple_wallet::print_seed, this, std::placeholders::_1), "Show current wallet's recovery seed");
+  m_consoleHandler.setHandler("save", std::bind(&simple_wallet::save, this, std::placeholders::_1), "Save wallet synchronized data");
+  m_consoleHandler.setHandler("reset", std::bind(&simple_wallet::reset, this, std::placeholders::_1), "Discard cache data and start synchronizing from the start");
+  m_consoleHandler.setHandler("pass", std::bind(&simple_wallet::change_password, this, std::placeholders::_1), "Change password");
+  m_consoleHandler.setHandler("help", std::bind(&simple_wallet::help, this, std::placeholders::_1), "Show this help");
+  m_consoleHandler.setHandler("exit", std::bind(&simple_wallet::exit, this, std::placeholders::_1), "Close wallet");
 }
 // --------------------------------
 bool simple_wallet::set_log(const std::vector<std::string> &args) {
@@ -830,7 +804,7 @@ bool simple_wallet::set_log(const std::vector<std::string> &args) {
   return true;
 }
 // --------------------------------
-bool simple_wallet::init(const boost::program_options::variables_map& vm) 
+bool simple_wallet::init(const Common::ProgramOptions::variables_map& vm) 
 {
 	handle_command_line(vm);
 
@@ -905,7 +879,7 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
     do {
       std::cout << "Wallet file name: ";
       std::getline(std::cin, userInput);
-      boost::algorithm::trim(userInput);
+      Common::trim(userInput);
     } while (userInput.empty());
 
     if (c == 'g' || c == 's' || c == 'k' || c == 'l' || c == 'r' || c == 'G' || c == 'S' || c == 'K' || c == 'L' || c == 'R') //new wallet
@@ -956,9 +930,9 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
 	if (!m_generate_new.empty()) {
 		std::string ignoredString;
 		WalletHelper::prepareFileNames(m_generate_new, ignoredString, walletFileName);
-		boost::system::error_code ignore;
+		std::error_code ignore;
 		
-		if (boost::filesystem::exists(walletFileName, ignore)) {
+		if (std::filesystem::exists(walletFileName, ignore)) {
 			fail_msg_writer() << walletFileName << " already exists";
 			return false;
 		}
@@ -968,7 +942,7 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
 	if (!m_daemon_port) m_daemon_port = RPC_DEFAULT_PORT;
 
 	if (!m_daemon_address.empty()) {
-		if (!parseUrlAddress(m_daemon_address, m_daemon_host, m_daemon_port)) {
+		if (!parseNodeAddress(m_daemon_address, m_daemon_host, m_daemon_port)) {
 			fail_msg_writer() << "failed to parse daemon address: " << m_daemon_address;
 			return false;
 		}
@@ -1019,9 +993,9 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
 	if (!m_generate_new.empty() || m_restore_seed || m_restore_keys || m_restore_legacy) // generate or restore mode ----------------
 	{
 		std::string walletBackupFile = prepareWalletBackupFilename(m_generate_new);
-		boost::system::error_code ignore;
+		std::error_code ignore;
 		
-		if (boost::filesystem::exists(walletBackupFile, ignore)) {
+		if (std::filesystem::exists(walletBackupFile, ignore)) {
 		  logger(ERROR, BRIGHT_RED) << "Backup file already exists: " + walletBackupFile;
 		  return false;
 		}
@@ -1043,7 +1017,7 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
 				std::cout << teal << "Enter mnemonic seed:" << std::endl << magenta;
 				std::getline(std::cin, m_seed);
 				std::cout << grey;
-				boost::algorithm::trim(m_seed);
+				Common::trim(m_seed);
 				
 				if (m_seed.empty())
 				{
@@ -1069,7 +1043,7 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
 				std::cout << teal << "Enter Private Spend Key:" << std::endl << magenta;
 				std::getline(std::cin, m_spend_key);
 				std::cout << grey;
-				boost::algorithm::trim(m_spend_key);
+				Common::trim(m_spend_key);
 				
 				if (m_spend_key.empty())
 				{
@@ -1083,7 +1057,7 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
 				std::cout << teal << "Enter Private View Key:" << std::endl << magenta;
 				std::getline(std::cin, m_view_key);
 				std::cout << grey;
-				boost::algorithm::trim(m_view_key);
+				Common::trim(m_view_key);
 				
 				if (m_view_key.empty())
 				{
@@ -1127,7 +1101,7 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
 				std::cout << teal << "Enter Legacy Recovery Key:" << std::endl << magenta;
 				std::getline(std::cin, m_legacy_key);
 				std::cout << grey;
-				boost::algorithm::trim(m_legacy_key);
+				Common::trim(m_legacy_key);
 				
 				if (m_legacy_key.empty())
 				{
@@ -1247,7 +1221,7 @@ bool simple_wallet::deinit() {
   return close_wallet();
 }
 // --------------------------------
-void simple_wallet::handle_command_line(const boost::program_options::variables_map& vm) 
+void simple_wallet::handle_command_line(const Common::ProgramOptions::variables_map& vm) 
 {
   m_wallet_file_arg = command_line::get_arg(vm, arg_wallet_file);
   m_generate_new = command_line::get_arg(vm, arg_generate_new_wallet);
@@ -2116,7 +2090,7 @@ int main(int argc, char* argv[]) {
       daemon_port = RPC_DEFAULT_PORT;
 
     if (!daemon_address.empty()) {
-      if (!parseUrlAddress(daemon_address, daemon_host, daemon_port)) {
+      if (!parseNodeAddress(daemon_address, daemon_host, daemon_port)) {
         logger(ERROR, BRIGHT_RED) << "failed to parse daemon address: " << daemon_address;
         return 1;
       }

@@ -25,5 +25,7 @@ namespace CryptoNote
     bool m_marked_as_orphaned;
     bool m_already_exists;
     bool m_switched_to_alt_chain;
+    // Together with m_verification_failed: the block may be right, but it is of a branch we cannot go over to. The sender is not to blame.
+    bool m_another_branch;
   };
 }

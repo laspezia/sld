@@ -10,7 +10,7 @@
 
 #include <string>
 #include <vector>
-#include <boost/variant.hpp>
+#include "Common/Variant.h"
 
 #include <CryptoNote.h>
 
@@ -64,7 +64,7 @@ struct TransactionExtraTTL {
 //   varint tag;
 //   varint size;
 //   varint data[];
-typedef boost::variant<TransactionExtraPadding, TransactionExtraPublicKey, TransactionExtraNonce, TransactionExtraMergeMiningTag, tx_extra_message, TransactionExtraTTL> TransactionExtraField;
+typedef Common::Variant<TransactionExtraPadding, TransactionExtraPublicKey, TransactionExtraNonce, TransactionExtraMergeMiningTag, tx_extra_message, TransactionExtraTTL> TransactionExtraField;
 
 
 
@@ -76,7 +76,7 @@ bool findTransactionExtraFieldByType(const std::vector<TransactionExtraField>& t
   if (tx_extra_fields.end() == it)
     return false;
 
-  field = boost::get<T>(*it);
+  field = std::get<T>(*it);
   return true;
 }
 

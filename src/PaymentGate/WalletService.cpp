@@ -9,7 +9,7 @@
 #include <sstream>
 #include <unordered_set>
 
-#include <boost/filesystem/operations.hpp>
+#include <filesystem>
 
 #include <System/Timer.h>
 #include <System/InterruptedException.h>
@@ -200,8 +200,8 @@ std::string createTemporaryFile(const std::string& path, std::fstream& tempFile)
 //----------------------------------------------------------------------------------------------------------------------
 //returns true on success
 bool deleteFile(const std::string& filename) {
-  boost::system::error_code err;
-  return boost::filesystem::remove(filename, err) && !err;
+  std::error_code err;
+  return std::filesystem::remove(filename, err) && !err;
 }
 //----------------------------------------------------------------------------------------------------------------------
 void replaceWalletFiles(const std::string &path, const std::string &tempFilePath) {
@@ -343,8 +343,8 @@ std::vector<CryptoNote::WalletOrder> convertWalletRpcOrdersToWalletOrders(const 
 //----------------------------------------------------------------------------------------------------------------------
 //----------------------------------------------------------------------------------------------------------------------
 void createWalletFile(std::fstream& walletFile, const std::string& filename) {
-  boost::filesystem::path pathToWalletFile(filename);
-  boost::filesystem::path directory = pathToWalletFile.parent_path();
+  std::filesystem::path pathToWalletFile(filename);
+  std::filesystem::path directory = pathToWalletFile.parent_path();
   if (!directory.empty() && !Tools::directoryExists(directory.string())) {
     throw std::runtime_error("Directory does not exist: " + directory.string());
   }

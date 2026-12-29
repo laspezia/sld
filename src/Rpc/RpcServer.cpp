@@ -42,15 +42,15 @@ template <typename Command>
 RpcServer::HandlerFunction binMethod(bool (RpcServer::*handler)(typename Command::request const&, typename Command::response&)) {
   return [handler](RpcServer* obj, const HttpRequest& request, HttpResponse& response) {
 
-    boost::value_initialized<typename Command::request> req;
-    boost::value_initialized<typename Command::response> res;
+    typename Command::request req{};
+    typename Command::response res{};
 
     if (!loadFromBinaryKeyValue(static_cast<typename Command::request&>(req), request.getBody())) {
       return false;
     }
 
     bool result = (obj->*handler)(req, res);
-    response.setBody(storeToBinaryKeyValue(res.data()));
+    response.setBody(storeToBinaryKeyValue(res));
     return result;
   };
 }
@@ -59,15 +59,15 @@ template <typename Command>
 RpcServer::HandlerFunction jsonMethod(bool (RpcServer::*handler)(typename Command::request const&, typename Command::response&)) {
   return [handler](RpcServer* obj, const HttpRequest& request, HttpResponse& response) {
 
-    boost::value_initialized<typename Command::request> req;
-    boost::value_initialized<typename Command::response> res;
+    typename Command::request req{};
+    typename Command::response res{};
 
     if (!loadFromJson(static_cast<typename Command::request&>(req), request.getBody())) {
       return false;
     }
 
     bool result = (obj->*handler)(req, res);
-    response.setBody(storeToJson(res.data()));
+    response.setBody(storeToJson(res));
     return result;
   };
 }
@@ -495,7 +495,7 @@ bool RpcServer::getMixin(const Transaction& transaction, uint64_t& mixin) {
 			continue;
 		}
 		
-		uint64_t currentMixin = boost::get<KeyInput>(txin).outputIndexes.size();
+		uint64_t currentMixin = std::get<KeyInput>(txin).outputIndexes.size();
 		if (currentMixin > mixin) {
 			mixin = currentMixin;
 		}
@@ -582,7 +582,7 @@ bool RpcServer::on_block_json(const COMMAND_RPC_GET_BLOCK_DETAILS::request& req,
 	}
 
 	block_header_response block_header;
-	res.block.height = boost::get<BaseInput>(blk.baseTransaction.inputs.front()).blockIndex;
+	res.block.height = std::get<BaseInput>(blk.baseTransaction.inputs.front()).blockIndex;
 
 //$$$$  
   Crypto::Hash tmp_hash = m_core.getBlockIdByHeight(res.block.height);
@@ -807,7 +807,7 @@ bool RpcServer::on_send_raw_tx(const COMMAND_RPC_SEND_RAW_TX::request& req, COMM
     return true;
   }
 
-  tx_verification_context tvc = boost::value_initialized<tx_verification_context>();
+  tx_verification_context tvc = tx_verification_context{};
   if (!m_core.handle_incoming_tx(tx_blob, tvc, false))
   {
     logger(INFO) << "[on_send_raw_tx]: Failed to process tx";
@@ -937,13 +937,13 @@ bool RpcServer::on_getblocktemplate(const COMMAND_RPC_GETBLOCKTEMPLATE::request&
     throw JsonRpc::JsonRpcError{ CORE_RPC_ERROR_CODE_TOO_BIG_RESERVE_SIZE, "To big reserved size, maximum 255" };
   }
 
-  AccountPublicAddress acc = boost::value_initialized<AccountPublicAddress>();
+  AccountPublicAddress acc = AccountPublicAddress{};
 
   if (!req.wallet_address.size() || !m_core.currency().parseAccountAddressString(req.wallet_address, acc)) {
     throw JsonRpc::JsonRpcError{ CORE_RPC_ERROR_CODE_WRONG_WALLET_ADDRESS, "Failed to parse wallet address" };
   }
 
-  Block b = boost::value_initialized<Block>();
+  Block b = Block{};
   CryptoNote::BinaryArray blob_reserve;
   blob_reserve.resize(req.reserve_size, 0);
   if (!m_core.get_block_template(b, acc, res.difficulty, res.height, blob_reserve)) {
@@ -995,7 +995,7 @@ bool RpcServer::on_submitblock(const COMMAND_RPC_SUBMITBLOCK::request& req, COMM
     throw JsonRpc::JsonRpcError{ CORE_RPC_ERROR_CODE_WRONG_BLOCKBLOB, "Wrong block blob" };
   }
 
-  block_verification_context bvc = boost::value_initialized<block_verification_context>();
+  block_verification_context bvc = block_verification_context{};
 
   m_core.handle_incoming_block_blob(blockblob, bvc, true, true);
 
@@ -1076,7 +1076,7 @@ bool RpcServer::on_get_block_header_by_hash(const COMMAND_RPC_GET_BLOCK_HEADER_B
       "Internal error: coinbase transaction in the block has the wrong type" };
   }
 
-  uint64_t block_height = boost::get<BaseInput>(blk.baseTransaction.inputs.front()).blockIndex;
+  uint64_t block_height = std::get<BaseInput>(blk.baseTransaction.inputs.front()).blockIndex;
   
 //$$$$  
   Crypto::Hash tmp_hash = m_core.getBlockIdByHeight(block_height);

@@ -2,11 +2,10 @@
 // Copyright (c) 2014-2017 XDN-project developers
 // --------------------------------///
 #include "rulez.h"
+#include "Common/StringTools.h"
 
 #include "Currency.h"
 #include <cctype>
-#include <boost/algorithm/string/trim.hpp>
-#include <boost/lexical_cast.hpp>
 #include "../Common/Base58.h"
 #include "../Common/int-util.h"
 #include "../Common/StringTools.h"
@@ -78,7 +77,7 @@ bool Currency::init() {
 // --------------------------------///
 bool Currency::generateGenesisBlock() {
 
-  m_genesisBlock = boost::value_initialized<Block>();
+  m_genesisBlock = Block{};
 
   // Hard code coinbase tx in genesis block, because "tru" generating tx use random, but genesis should be always the same
   std::string genesisCoinbaseTxHex = GENESIS_COINBASE_TX_HEX;
@@ -115,7 +114,7 @@ bool Currency::generateGenesisBlock() {
 	m_genesisBlock.rootBlock.majorVersion = BLOCK_MAJOR_VERSION_7;
 	m_genesisBlock.rootBlock.minorVersion = BLOCK_MINOR_VERSION_0;
 	m_genesisBlock.rootBlock.transactionCount = 1;
-	TransactionExtraMergeMiningTag mm_tag = boost::value_initialized<decltype(mm_tag)>();
+	TransactionExtraMergeMiningTag mm_tag = decltype(mm_tag){};
 
 	if (!appendMergeMiningTagToExtra(m_genesisBlock.rootBlock.baseTransaction.extra, mm_tag)) {
 		logger(ERROR, BRIGHT_RED) 
@@ -418,7 +417,7 @@ uint64_t Currency::calculateTotalTransactionInterest(const Transaction& tx) cons
   uint64_t interest = 0;
   for (const TransactionInput& input : tx.inputs) {
     if (input.type() == typeid(MultisignatureInput)) {
-      const MultisignatureInput& multisignatureInput = boost::get<MultisignatureInput>(input);
+      const MultisignatureInput& multisignatureInput = std::get<MultisignatureInput>(input);
       if (multisignatureInput.term != 0) {
         interest += calculateInterest(multisignatureInput.amount, multisignatureInput.term);
       }
@@ -430,9 +429,9 @@ uint64_t Currency::calculateTotalTransactionInterest(const Transaction& tx) cons
 // --------------------------------///
 uint64_t Currency::getTransactionInputAmount(const TransactionInput& in) const {
   if (in.type() == typeid(KeyInput)) {
-    return boost::get<KeyInput>(in).amount;
+    return std::get<KeyInput>(in).amount;
   } else if (in.type() == typeid(MultisignatureInput)) {
-    const MultisignatureInput& multisignatureInput = boost::get<MultisignatureInput>(in);
+    const MultisignatureInput& multisignatureInput = std::get<MultisignatureInput>(in);
     if (multisignatureInput.term == 0) {
       return multisignatureInput.amount;
     } else {
@@ -542,8 +541,8 @@ bool Currency::constructMinerTx(
 
   uint64_t summaryAmounts = 0;
   for (size_t no = 0; no < outAmounts.size(); no++) {
-    Crypto::KeyDerivation derivation = boost::value_initialized<Crypto::KeyDerivation>();
-    Crypto::PublicKey outEphemeralPubKey = boost::value_initialized<Crypto::PublicKey>();
+    Crypto::KeyDerivation derivation = Crypto::KeyDerivation{};
+    Crypto::PublicKey outEphemeralPubKey = Crypto::PublicKey{};
 
     bool r = Crypto::generate_key_derivation(minerAddress.viewPublicKey, txkey.secretKey, derivation);
 
@@ -700,7 +699,7 @@ std::string Currency::formatAmount(int64_t amount) const {
 // --------------------------------///
 bool Currency::parseAmount(const std::string& str, uint64_t& amount) const {
   std::string strAmount = str;
-  boost::algorithm::trim(strAmount);
+  Common::trim(strAmount);
 
   size_t pointIndex = strAmount.find_first_of('.');
   size_t fractionSize;
@@ -899,33 +898,21 @@ difficulty_type Currency::nextDifficulty(
 	return 0;
 }		
 // --------------------------------///
-bool Currency::checkProofOfWorkV1(Crypto::cn_context& context, const Block& block, difficulty_type currentDiffic,
-  Crypto::Hash& proofOfWork) const {
-  if (block.majorVersion > BLOCK_MAJOR_VERSION_2) {
+bool Currency::checkProofOfWork(const Block& block, difficulty_type difficulty, const Crypto::Hash& proofOfWork) const {
+  if (block.majorVersion < BLOCK_MAJOR_VERSION_1 || block.majorVersion > BLOCK_MAJOR_VERSION_4) {
+    logger(ERROR, BRIGHT_RED) << "Unknown block major version: " << int(block.majorVersion) << "." << int(block.minorVersion);
     return false;
   }
 
-  if (!get_block_longhash(context, block, proofOfWork)) {
+  if (!check_hash(proofOfWork, difficulty)) {
     return false;
   }
 
-  return check_hash(proofOfWork, currentDiffic);
-}
-// --------------------------------///
-bool Currency::checkProofOfWorkV2(Crypto::cn_context& context, const Block& block, difficulty_type currentDiffic,
-  Crypto::Hash& proofOfWork) const {
   if (block.majorVersion < BLOCK_MAJOR_VERSION_3) {
-    return false;
+    return true;
   }
 
-  if (!get_block_longhash(context, block, proofOfWork)) {
-    return false;
-  }
-
-  if (!check_hash(proofOfWork, currentDiffic)) {
-    return false;
-  }
-  
+  // The work was done for the outer block, and it has to name ours
   TransactionExtraMergeMiningTag mmTag;
   
   if (!getMergeMiningTagFromExtra(block.rootBlock.baseTransaction.extra, mmTag)) {
@@ -955,17 +942,7 @@ bool Currency::checkProofOfWorkV2(Crypto::cn_context& context, const Block& bloc
 }
 // --------------------------------///
 bool Currency::checkProofOfWork(Crypto::cn_context& context, const Block& block, difficulty_type currentDiffic, Crypto::Hash& proofOfWork) const {
-  switch (block.majorVersion) {
-  case BLOCK_MAJOR_VERSION_1:
-  case BLOCK_MAJOR_VERSION_2:
-    return checkProofOfWorkV1(context, block, currentDiffic, proofOfWork);
-  case BLOCK_MAJOR_VERSION_3:
-  case BLOCK_MAJOR_VERSION_4:
-    return checkProofOfWorkV2(context, block, currentDiffic, proofOfWork);
-  }
-
-  logger(ERROR, BRIGHT_RED) << "Unknown block major version: " << block.majorVersion << "." << block.minorVersion;
-  return false;
+  return get_block_longhash(context, block, proofOfWork) && checkProofOfWork(block, currentDiffic, proofOfWork);
 }
 // --------------------------------///
 size_t Currency::getApproximateMaximumInputCount(size_t transactionSize, size_t outputCount, size_t mixinCount) const {
@@ -1063,12 +1040,12 @@ Transaction CurrencyBuilder::generateGenesisTransaction()
 	uint64_t prefix;
 //	CryptoNote::AccountPublicAddress ac;	
 
-	CryptoNote::AccountPublicAddress ac = boost::value_initialized<CryptoNote::AccountPublicAddress>();
+	CryptoNote::AccountPublicAddress ac = CryptoNote::AccountPublicAddress{};
 
 //	if (!CryptoNote::parseAccountAddressString(prefix, ac, GENESIS_WALLET_Z))
 //	{
 //		std::cout << "Genesis address has wrong format" << std::endl;
-//		ac = boost::value_initialized<CryptoNote::AccountPublicAddress>();
+//		ac = CryptoNote::AccountPublicAddress{};
 //		std::cout << "EMPTY Genesis address used" << std::endl;
 //	};
 	
@@ -1108,8 +1085,8 @@ Transaction CurrencyBuilder::generateGenesisTxNew() {
     in.blockIndex = 0;
     tx.inputs.push_back(in);
 	
-	Crypto::KeyDerivation derivation = boost::value_initialized<Crypto::KeyDerivation>();
-	Crypto::PublicKey outEphemeralPubKey = boost::value_initialized<Crypto::PublicKey>();
+	Crypto::KeyDerivation derivation = Crypto::KeyDerivation{};
+	Crypto::PublicKey outEphemeralPubKey = Crypto::PublicKey{};
 	
 	bool r = Crypto::generate_key_derivation(address.viewPublicKey, txkey.secretKey, derivation);
 	assert(r == true);

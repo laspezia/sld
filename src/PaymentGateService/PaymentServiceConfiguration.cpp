@@ -9,7 +9,7 @@
 
 #include <iostream>
 #include <algorithm>
-#include <boost/program_options.hpp>
+#include "Common/ProgramOptions.h"
 
 #include "Logging/ILogger.h"
 
@@ -19,7 +19,7 @@
 //#include "zrainbow.h"
 
 ////////////////////////////////////////////////////////////////////////////
-namespace po = boost::program_options;
+namespace po = Common::ProgramOptions;
 
 namespace PaymentService {
 
@@ -36,7 +36,7 @@ Configuration::Configuration() {
   bindPort = 0;
 }
 
-void Configuration::initOptions(boost::program_options::options_description& desc) {
+void Configuration::initOptions(Common::ProgramOptions::options_description& desc) {
   desc.add_options()
       ("bind-address", po::value<std::string>()->default_value("127.0.0.1"), "payment service bind address. The service controls the money: open it to other computers only together with rpc-password")
       ("bind-port", po::value<uint16_t>()->default_value(CryptoNote::RPC_PAYS_PORT), "payment service bind port")
@@ -56,7 +56,7 @@ void Configuration::initOptions(boost::program_options::options_description& des
       ("address", "print wallet addresses and exit");
 }
 
-void Configuration::init(const boost::program_options::variables_map& options) {
+void Configuration::init(const Common::ProgramOptions::variables_map& options) {
   if (options.count("daemon") != 0) {
     daemonize = true;
   }

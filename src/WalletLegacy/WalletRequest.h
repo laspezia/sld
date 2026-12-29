@@ -10,7 +10,7 @@
 #include "WalletLegacy/WalletSendTransactionContext.h"
 #include "WalletLegacy/WalletLegacyEvent.h"
 
-#include <boost/optional.hpp>
+#include <optional>
 
 #include <deque>
 #include <functional>

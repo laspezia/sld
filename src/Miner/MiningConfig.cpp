@@ -4,19 +4,18 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "MiningConfig.h"
+#include "Common/StringTools.h"
 
 #include <iostream>
 #include <thread>
 
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/lexical_cast.hpp>
-#include <boost/program_options.hpp>
+#include "Common/ProgramOptions.h"
 
 #include "CryptoNoteConfig.h"
 #include "Logging/ILogger.h"
+#include "Rpc/HttpClient.h"
 
-namespace po = boost::program_options;
+namespace po = Common::ProgramOptions;
 
 namespace CryptoNote {
 
@@ -28,27 +27,6 @@ const size_t CONCURRENCY_LEVEL = std::thread::hardware_concurrency();
 
 po::options_description cmdOptions;
 
-void parseDaemonAddress(const std::string& daemonAddress, std::string& daemonHost, uint16_t& daemonPort) {
-  std::vector<std::string> splittedAddress;
-  boost::algorithm::split(splittedAddress, daemonAddress, boost::algorithm::is_any_of(":"));
-
-  if (splittedAddress.size() != 2) {
-    throw std::runtime_error("Wrong daemon address format");
-  }
-
-  if (splittedAddress[0].empty() || splittedAddress[1].empty()) {
-    throw std::runtime_error("Wrong daemon address format");
-  }
-
-  daemonHost = splittedAddress[0];
-
-  try {
-    daemonPort = boost::lexical_cast<uint16_t>(splittedAddress[1]);
-  } catch (std::exception&) {
-    throw std::runtime_error("Wrong daemon address format");
-  }
-}
-
 }
 
 MiningConfig::MiningConfig(): help(false) {
@@ -57,7 +35,7 @@ MiningConfig::MiningConfig(): help(false) {
       ("address", po::value<std::string>(), "Valid cryptonote miner's address")
       ("daemon-host", po::value<std::string>()->default_value(DEFAULT_DAEMON_HOST), "Daemon host")
       ("daemon-rpc-port", po::value<uint16_t>()->default_value(static_cast<uint16_t>(RPC_DEFAULT_PORT)), "Daemon's RPC port")
-      ("daemon-address", po::value<std::string>(), "Daemon host:port. If you use this option you must not use --daemon-host and --daemon-port options")
+      ("daemon-address", po::value<std::string>(), "Daemon [user:password@]host:port. If you use this option you must not use --daemon-host and --daemon-port options")
       ("threads", po::value<size_t>()->default_value(CONCURRENCY_LEVEL), "Mining threads count. Must not be greater than you concurrency level. Default value is your hardware concurrency level")
       ("scan-time", po::value<size_t>()->default_value(DEFAULT_SCANT_PERIOD), "Blockchain polling interval (seconds). How often miner will check blockchain for updates")
       ("log-level", po::value<int>()->default_value(1), "Log level. Must be 0..5")
@@ -88,7 +66,10 @@ void MiningConfig::parse(int argc, char** argv) {
       throw std::runtime_error("Either --daemon-host or --daemon-rpc-port is already specified. You must not specify --daemon-address");
     }
 
-    parseDaemonAddress(options["daemon-address"].as<std::string>(), daemonHost, daemonPort);
+    daemonPort = static_cast<uint16_t>(CryptoNote::RPC_DEFAULT_PORT);
+    if (!CryptoNote::parseNodeAddress(options["daemon-address"].as<std::string>(), daemonHost, daemonPort)) {
+      throw std::runtime_error("Wrong daemon address format");
+    }
   } else {
     daemonHost = options["daemon-host"].as<std::string>();
     daemonPort = options["daemon-rpc-port"].as<uint16_t>();

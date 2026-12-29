@@ -7,6 +7,7 @@
 #include "CryptoNoteCore/Core.h"
 #include "CryptoNoteCore/CoreConfig.h"
 #include "CryptoNoteCore/MinerConfig.h"
+#include "CryptoNoteProtocol/CryptoNoteProtocolDefinitions.h"
 #include "passes.h"
 
 using namespace CryptoNote;
@@ -87,6 +88,7 @@ void feedCore(const std::filesystem::path& source, const std::filesystem::path& 
 
   CoreConfig coreConfig;
   coreConfig.configFolder = target.string();
+  coreConfig.checkThreads = options.threads;
   MinerConfig minerConfig;
   minerConfig.miningThreads = 0;
   if (!node.init(coreConfig, minerConfig, true)) {
@@ -106,21 +108,24 @@ void feedCore(const std::filesystem::path& source, const std::filesystem::path& 
   for (uint32_t first = begin; first < end && !refused; first += BATCH) {
     const uint32_t count = std::min(BATCH, end - first);
     chain.read(first, count);
+    std::vector<block_complete_entry> entries(count);
+    for (uint32_t i = 0; i < count; ++i) {
+      const StoredBlock stored = parseBlock(chain.raw(first + i));
+      block_complete_entry& entry = entries[i];
+      entry.block = Common::asString(toBinaryArray(stored.block));
+      for (size_t i = 1; i < stored.transactions.size(); ++i) {
+        entry.txs.push_back(Common::asString(toBinaryArray(stored.transactions[i].tx)));
+      }
+    }
+    node.prepareBlocks(entries);
+
     for (uint32_t height = first; height < first + count && !refused; ++height) {
       log.height = height;
-      const StoredBlock stored = parseBlock(chain.raw(height));
-      for (size_t i = 1; i < stored.transactions.size(); ++i) {
-        tx_verification_context result{};
-        node.handle_incoming_tx(toBinaryArray(stored.transactions[i].tx), result, true);
-        if (result.m_verification_failed) {
-          report.add(height, {"the core refused a transaction", Common::podToHex(stored.block.transactionHashes[i - 1])});
-        }
-      }
-
+      const block_complete_entry& entry = entries[height - first];
       block_verification_context result{};
-      node.handle_incoming_block_blob(toBinaryArray(stored.block), result, false, false);
+      node.handleBlockWithTransactions(entry, result, false);
       if (!result.m_added_to_main_chain) {
-        report.add(height, {"the core refused a block", Common::podToHex(get_block_hash(stored.block))});
+        report.add(height, {"the core refused a block", Common::podToHex(get_block_hash(parseBlock(chain.raw(height)).block))});
         refused = true;
       }
     }

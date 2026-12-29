@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <cstdint>
 
-#include <boost/program_options.hpp>
+#include "Common/ProgramOptions.h"
 
 namespace PaymentService {
 
@@ -19,8 +19,8 @@ public:
 struct Configuration {
   Configuration();
 
-  void init(const boost::program_options::variables_map& options);
-  static void initOptions(boost::program_options::options_description& desc);
+  void init(const Common::ProgramOptions::variables_map& options);
+  static void initOptions(Common::ProgramOptions::options_description& desc);
 
   std::string bindAddress;
   uint16_t bindPort;

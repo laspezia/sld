@@ -12,12 +12,7 @@
 #include "IWallet.h"
 #include "IWalletLegacy.h" //TODO: make common types for all of our APIs (such as PublicKey, KeyPair, etc)
 
-#include <boost/multi_index_container.hpp>
-#include <boost/multi_index/ordered_index.hpp>
-#include <boost/multi_index/random_access_index.hpp>
-#include <boost/multi_index/hashed_index.hpp>
-#include <boost/multi_index/composite_key.hpp>
-#include <boost/multi_index/member.hpp>
+#include "Common/MultiIndex.h"
 // --------------------------------///
 
 namespace CryptoNote {
@@ -43,15 +38,11 @@ struct TransactionHashIndex {};
 struct TransactionIndex {};
 struct BlockHashIndex {};
 
-typedef boost::multi_index_container <
+typedef Common::MultiIndex<
   WalletRecord,
-  boost::multi_index::indexed_by <
-    boost::multi_index::random_access < boost::multi_index::tag <RandomAccessIndex> >,
-    boost::multi_index::hashed_unique < boost::multi_index::tag <KeysIndex>,
-    BOOST_MULTI_INDEX_MEMBER(WalletRecord, Crypto::PublicKey, spendPublicKey)>,
-    boost::multi_index::hashed_unique < boost::multi_index::tag <TransfersContainerIndex>,
-      BOOST_MULTI_INDEX_MEMBER(WalletRecord, CryptoNote::ITransfersContainer*, container) >
-  >
+  Common::Sequence<RandomAccessIndex>,
+  Common::HashedUnique<KeysIndex, &WalletRecord::spendPublicKey>,
+  Common::HashedUnique<TransfersContainerIndex, &WalletRecord::container>
 > WalletsContainer;
 
 struct UnlockTransactionJob {
@@ -60,29 +51,17 @@ struct UnlockTransactionJob {
   Crypto::Hash transactionHash;
 };
 
-typedef boost::multi_index_container <
+typedef Common::MultiIndex<
   UnlockTransactionJob,
-  boost::multi_index::indexed_by <
-    boost::multi_index::ordered_non_unique < boost::multi_index::tag <BlockHeightIndex>,
-    BOOST_MULTI_INDEX_MEMBER(UnlockTransactionJob, uint32_t, blockHeight)
-    >,
-    boost::multi_index::hashed_non_unique < boost::multi_index::tag <TransactionHashIndex>,
-      BOOST_MULTI_INDEX_MEMBER(UnlockTransactionJob, Crypto::Hash, transactionHash)
-    >
-  >
+  Common::Ordered<BlockHeightIndex, &UnlockTransactionJob::blockHeight>,
+  Common::Hashed<TransactionHashIndex, &UnlockTransactionJob::transactionHash>
 > UnlockTransactionJobs;
 
-typedef boost::multi_index_container <
+typedef Common::MultiIndex<
   CryptoNote::WalletTransaction,
-  boost::multi_index::indexed_by <
-    boost::multi_index::random_access < boost::multi_index::tag <RandomAccessIndex> >,
-    boost::multi_index::hashed_unique < boost::multi_index::tag <TransactionIndex>,
-      boost::multi_index::member<CryptoNote::WalletTransaction, Crypto::Hash, &CryptoNote::WalletTransaction::hash >
-    >,
-    boost::multi_index::ordered_non_unique < boost::multi_index::tag <BlockHeightIndex>,
-      boost::multi_index::member<CryptoNote::WalletTransaction, uint32_t, &CryptoNote::WalletTransaction::blockHeight >
-    >
-  >
+  Common::Sequence<RandomAccessIndex>,
+  Common::HashedUnique<TransactionIndex, &CryptoNote::WalletTransaction::hash>,
+  Common::Ordered<BlockHeightIndex, &CryptoNote::WalletTransaction::blockHeight>
 > WalletTransactions;
 
 typedef std::pair<size_t, CryptoNote::WalletTransfer> TransactionTransferPair;

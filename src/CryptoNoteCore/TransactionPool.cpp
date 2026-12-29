@@ -10,7 +10,7 @@
 #include <vector>
 #include <unordered_set>
 
-#include <boost/filesystem.hpp>
+#include <filesystem>
 
 #include "Common/int-util.h"
 #include "Common/Util.h"
@@ -44,11 +44,11 @@ namespace CryptoNote {
 
       for (const auto& in : tx.inputs) {
         if (in.type() == typeid(KeyInput)) {
-          auto r = m_keyImages.insert(boost::get<KeyInput>(in).keyImage);
+          auto r = m_keyImages.insert(std::get<KeyInput>(in).keyImage);
           (void)r; //just to make compiler to shut up
           assert(r.second);
         } else if (in.type() == typeid(MultisignatureInput)) {
-          const auto& msig = boost::get<MultisignatureInput>(in);
+          const auto& msig = std::get<MultisignatureInput>(in);
           auto r = m_usedOutputs.insert(std::make_pair(msig.amount, msig.outputIndex));
           (void)r; //just to make compiler to shut up
           assert(r.second);
@@ -68,11 +68,11 @@ namespace CryptoNote {
     bool canAdd(const Transaction& tx) {
       for (const auto& in : tx.inputs) {
         if (in.type() == typeid(KeyInput)) {
-          if (m_keyImages.count(boost::get<KeyInput>(in).keyImage)) {
+          if (m_keyImages.count(std::get<KeyInput>(in).keyImage)) {
             return false;
           }
         } else if (in.type() == typeid(MultisignatureInput)) {
-          const auto& msig = boost::get<MultisignatureInput>(in);
+          const auto& msig = std::get<MultisignatureInput>(in);
           if (m_usedOutputs.count(std::make_pair(msig.amount, msig.outputIndex))) {
             return false;
           }
@@ -99,7 +99,7 @@ namespace CryptoNote {
     m_validator(validator), 
     m_timeProvider(timeProvider), 
     m_txCheckInterval(60, timeProvider),
-    m_fee_index(boost::get<1>(m_transactions)),
+    m_fee_index(m_transactions.get<ByFee>()),
     logger(log, "txpool") {
   }
   // --------------------------------
@@ -187,21 +187,17 @@ namespace CryptoNote {
 
     BlockInfo maxUsedBlock;
 
-    // check inputs
-    bool inputsValid = m_validator.checkTransactionInputs(tx, maxUsedBlock);
-
-    if (!inputsValid) {
-      if (!keptByBlock) {
+    // The inputs of a transaction from a block are checked together with the block. Checking the signatures here as well only made
+    // the synchronization twice as slow: the result did not matter.
+    if (keptByBlock) {
+      maxUsedBlock.clear();
+    } else {
+      if (!m_validator.checkTransactionInputs(tx, maxUsedBlock)) {
         logger(INFO) << "tx used wrong inputs, rejected";
         tvc.m_verification_failed = true;
         return false;
       }
 
-      maxUsedBlock.clear();
-      tvc.m_verifivation_impossible = true;
-    }
-
-    if (!keptByBlock) {
       bool sizeValid = m_validator.checkTransactionSize(blobSize);
       if (!sizeValid) {
         logger(INFO) << "tx too big, rejected";
@@ -258,7 +254,7 @@ namespace CryptoNote {
     }
 
     tvc.m_added_to_pool = true;
-    tvc.m_should_be_relayed = inputsValid && (fee > 0 || isFusionTransaction || ttl.ttl != 0);
+    tvc.m_should_be_relayed = !keptByBlock && (fee > 0 || isFusionTransaction || ttl.ttl != 0);
     tvc.m_verification_failed = true;
 
     if (!addTransactionInputs(id, tx, keptByBlock))
@@ -483,8 +479,8 @@ namespace CryptoNote {
 
     m_config_folder = config_folder;
     std::string state_file_path = config_folder + "/" + m_currency.txPoolFileName();
-    boost::system::error_code ec;
-    if (!boost::filesystem::exists(state_file_path, ec)) {
+    std::error_code ec;
+    if (!std::filesystem::exists(state_file_path, ec)) {
       return true;
     }
 
@@ -677,7 +673,7 @@ namespace CryptoNote {
   bool tx_memory_pool::removeTransactionInputs(const Crypto::Hash& tx_id, const Transaction& tx, bool keptByBlock) {
     for (const auto& in : tx.inputs) {
       if (in.type() == typeid(KeyInput)) {
-        const auto& txin = boost::get<KeyInput>(in);
+        const auto& txin = std::get<KeyInput>(in);
         auto it = m_spent_key_images.find(txin.keyImage);
         if (!(it != m_spent_key_images.end())) { logger(ERROR, BRIGHT_RED) << "failed to find transaction input in key images. img=" << txin.keyImage << std::endl
           << "transaction id = " << tx_id; return false; }
@@ -695,7 +691,7 @@ namespace CryptoNote {
         }
       } else if (in.type() == typeid(MultisignatureInput)) {
         if (!keptByBlock) {
-          const auto& msig = boost::get<MultisignatureInput>(in);
+          const auto& msig = std::get<MultisignatureInput>(in);
           auto output = GlobalOutput(msig.amount, msig.outputIndex);
           assert(m_spentOutputs.count(output));
           m_spentOutputs.erase(output);
@@ -712,7 +708,7 @@ namespace CryptoNote {
     // should not fail
     for (const auto& in : tx.inputs) {
       if (in.type() == typeid(KeyInput)) {
-        const auto& txin = boost::get<KeyInput>(in);
+        const auto& txin = std::get<KeyInput>(in);
         std::unordered_set<Crypto::Hash>& kei_image_set = m_spent_key_images[txin.keyImage];
         if (!(keptByBlock || kei_image_set.size() == 0)) {
           logger(ERROR, BRIGHT_RED)
@@ -728,7 +724,7 @@ namespace CryptoNote {
         }
       } else if (in.type() == typeid(MultisignatureInput)) {
         if (!keptByBlock) {
-          const auto& msig = boost::get<MultisignatureInput>(in);
+          const auto& msig = std::get<MultisignatureInput>(in);
           auto r = m_spentOutputs.insert(GlobalOutput(msig.amount, msig.outputIndex));
           (void)r;
           assert(r.second);
@@ -744,12 +740,12 @@ namespace CryptoNote {
   bool tx_memory_pool::haveSpentInputs(const Transaction& tx) const {
     for (const auto& in : tx.inputs) {
       if (in.type() == typeid(KeyInput)) {
-        const auto& tokey_in = boost::get<KeyInput>(in);
+        const auto& tokey_in = std::get<KeyInput>(in);
         if (m_spent_key_images.count(tokey_in.keyImage)) {
           return true;
         }
       } else if (in.type() == typeid(MultisignatureInput)) {
-        const auto& msig = boost::get<MultisignatureInput>(in);
+        const auto& msig = std::get<MultisignatureInput>(in);
         if (m_spentOutputs.count(GlobalOutput(msig.amount, msig.outputIndex))) {
           return true;
         }

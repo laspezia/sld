@@ -4,7 +4,6 @@
 #include <chrono>
 #include <hdwallet/hdwallet.h>
 
-#include <boost/algorithm/string.hpp>
 
 #include <Common/SignalHandler.h>
 #include <Common/StringTools.h>
@@ -448,7 +447,7 @@ std::string getCommand(std::shared_ptr<WalletInfo> &walletInfo)
     
     std::string command;
     std::getline(std::cin, command);
-    boost::algorithm::trim(command);
+    Common::trim(command);
     return command;
 
     #endif     

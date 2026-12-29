@@ -4,13 +4,13 @@
 #include "rulez.h"
 #include "version.h"
 
-#include <boost/program_options.hpp>
+#include "Common/CommandLine.h"
+#include "Common/ProgramOptions.h"
 
 #include "CryptoNoteConfig.h"
 
 #include "DaemonCommandsHandler.h"
 
-#include "Common/CommandLine.h"
 #include "Common/SignalHandler.h"
 #include "Common/PathTools.h"
 #include "crypto/hash.h"
@@ -41,7 +41,7 @@ using Common::JsonValue;
 using namespace CryptoNote;
 using namespace Logging;
 
-namespace po = boost::program_options;
+namespace po = Common::ProgramOptions;
 
 namespace
 {
@@ -56,7 +56,7 @@ namespace
     "network id is changed. Use it with --data-dir flag. The wallet must be launched with --testnet flag.", false};
 }
 //----------------------------------------------------------------------------------------------------------------------
-bool command_line_preprocessor(const boost::program_options::variables_map& vm, LoggerRef& logger);
+bool command_line_preprocessor(const Common::ProgramOptions::variables_map& vm, LoggerRef& logger);
 
 void print_genesis_tx_hex() {
 	Logging::ConsoleLogger logger;
@@ -308,14 +308,11 @@ int main(int argc, char* argv[])
     RpcServerConfig rpcConfig;
     rpcConfig.init(vm);
 
-    if (!coreConfig.configFolderDefaulted) {
-      if (!Tools::directoryExists(coreConfig.configFolder)) {
-        throw std::runtime_error("Directory does not exist: " + coreConfig.configFolder);
-      }
-    } else {
-      if (!Tools::create_directories_if_necessary(coreConfig.configFolder)) {
-        throw std::runtime_error("Can't create directory: " + coreConfig.configFolder);
-      }
+    if (!Tools::directoryExists(coreConfig.configFolder)) {
+      logger(INFO) << "A new data folder: " << coreConfig.configFolder;
+    }
+    if (!Tools::create_directories_if_necessary(coreConfig.configFolder)) {
+      throw std::runtime_error("Can't create directory: " + coreConfig.configFolder);
     }
 
     System::Dispatcher dispatcher;
@@ -398,7 +395,7 @@ int main(int argc, char* argv[])
   return 0;
 }
 
-bool command_line_preprocessor(const boost::program_options::variables_map &vm, LoggerRef &logger) {
+bool command_line_preprocessor(const Common::ProgramOptions::variables_map &vm, LoggerRef &logger) {
   bool exit = false;
 
   if (command_line::get_arg(vm, command_line::arg_version)) {

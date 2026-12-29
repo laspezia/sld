@@ -6,14 +6,14 @@
 #include "ConfigurationManager.h"
 
 #include <fstream>
-#include <boost/program_options.hpp>
+#include "Common/ProgramOptions.h"
 
 #include "Common/CommandLine.h"
 #include "Common/Util.h"
 
 namespace PaymentService {
 
-namespace po = boost::program_options;
+namespace po = Common::ProgramOptions;
 
 ConfigurationManager::ConfigurationManager() {
   startInprocess = false;

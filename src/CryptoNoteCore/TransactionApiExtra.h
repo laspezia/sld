@@ -31,7 +31,7 @@ namespace CryptoNote {
       if (it == fields.end()) {
         return false;
       }
-      value = boost::get<T>(*it);
+      value = std::get<T>(*it);
       return true;
     }
 

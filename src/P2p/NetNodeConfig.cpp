@@ -28,7 +28,7 @@ const command_line::arg_descriptor<std::vector<std::string> > arg_p2p_seed_node 
 const command_line::arg_descriptor<bool> arg_p2p_hide_my_port   =    {"hide-my-port", "Do not announce yourself as peerlist candidate", false, true};
 
 // Reads "address:port", "[address]:port" and "name:port". A name cannot be resolved here: there is no network yet.
-bool parseNodes(const boost::program_options::variables_map& vm, const command_line::arg_descriptor<std::vector<std::string>>& arg,
+bool parseNodes(const Common::ProgramOptions::variables_map& vm, const command_line::arg_descriptor<std::vector<std::string>>& arg,
     std::vector<NetworkAddress>& addresses, std::vector<std::string>& names, std::string& error) {
   if (!command_line::has_arg(vm, arg)) {
     return true;
@@ -52,7 +52,7 @@ bool parseNodes(const boost::program_options::variables_map& vm, const command_l
 
 } //namespace
 
-void NetNodeConfig::initOptions(boost::program_options::options_description& desc) {
+void NetNodeConfig::initOptions(Common::ProgramOptions::options_description& desc) {
   command_line::add_arg(desc, arg_p2p_bind_ip);
   command_line::add_arg(desc, arg_p2p_bind_port);
   command_line::add_arg(desc, arg_p2p_external_port);
@@ -60,7 +60,7 @@ void NetNodeConfig::initOptions(boost::program_options::options_description& des
   command_line::add_arg(desc, arg_p2p_no_upnp);
   // Several nodes may follow one option. Without multitoken() all but the first were silently dropped.
   for (const auto* arg : {&arg_p2p_add_peer, &arg_p2p_add_priority_node, &arg_p2p_add_exclusive_node, &arg_p2p_seed_node}) {
-    desc.add_options()(arg->name, boost::program_options::value<std::vector<std::string>>()->composing()->multitoken(), arg->description);
+    desc.add_options()(arg->name, Common::ProgramOptions::value<std::vector<std::string>>()->composing()->multitoken(), arg->description);
   }
   command_line::add_arg(desc, arg_p2p_hide_my_port);
 }
@@ -75,7 +75,7 @@ NetNodeConfig::NetNodeConfig() {
   testnet = false;
 }
 
-bool NetNodeConfig::init(const boost::program_options::variables_map& vm)
+bool NetNodeConfig::init(const Common::ProgramOptions::variables_map& vm)
 {
   if (vm.count(arg_p2p_bind_ip.name) != 0 && (!vm[arg_p2p_bind_ip.name].defaulted() || bindIp.empty())) {
     bindIp = command_line::get_arg(vm, arg_p2p_bind_ip);

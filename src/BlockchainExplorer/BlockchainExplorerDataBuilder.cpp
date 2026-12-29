@@ -5,8 +5,6 @@
 
 #include "BlockchainExplorerDataBuilder.h"
 
-#include <boost/utility/value_init.hpp>
-#include <boost/range/combine.hpp>
 
 #include "Common/StringTools.h"
 #include "CryptoNoteCore/CryptoNoteFormatUtils.h"
@@ -28,7 +26,7 @@ bool BlockchainExplorerDataBuilder::getMixin(const Transaction& transaction, uin
     if (txin.type() != typeid(KeyInput)) {
       continue;
     }
-    uint64_t currentMixin = boost::get<KeyInput>(txin).outputIndexes.size();
+    uint64_t currentMixin = std::get<KeyInput>(txin).outputIndexes.size();
     if (currentMixin > mixin) {
       mixin = currentMixin;
     }
@@ -52,11 +50,11 @@ bool BlockchainExplorerDataBuilder::fillTxExtra(const std::vector<uint8_t>& rawE
   parseTransactionExtra(rawExtra, txExtraFields);
   for (const TransactionExtraField& field : txExtraFields) {
     if (typeid(TransactionExtraPadding) == field.type()) {
-      extraDetails.padding.push_back(std::move(boost::get<TransactionExtraPadding>(field).size));
+      extraDetails.padding.push_back(std::move(std::get<TransactionExtraPadding>(field).size));
     } else if (typeid(TransactionExtraPublicKey) == field.type()) {
-      extraDetails.publicKey.push_back(std::move(boost::get<TransactionExtraPublicKey>(field).publicKey));
+      extraDetails.publicKey.push_back(std::move(std::get<TransactionExtraPublicKey>(field).publicKey));
     } else if (typeid(TransactionExtraNonce) == field.type()) {
-      extraDetails.nonce.push_back(Common::toHex(boost::get<TransactionExtraNonce>(field).nonce.data(), boost::get<TransactionExtraNonce>(field).nonce.size()));
+      extraDetails.nonce.push_back(Common::toHex(std::get<TransactionExtraNonce>(field).nonce.data(), std::get<TransactionExtraNonce>(field).nonce.size()));
     }
   }
   return true;
@@ -64,7 +62,7 @@ bool BlockchainExplorerDataBuilder::fillTxExtra(const std::vector<uint8_t>& rawE
 
 size_t BlockchainExplorerDataBuilder::median(std::vector<size_t>& v) {
   if (v.empty())
-    return boost::value_initialized<size_t>();
+    return size_t{};
   if (v.size() == 1)
     return v[0];
 
@@ -96,7 +94,7 @@ bool BlockchainExplorerDataBuilder::fillBlockDetails(const Block &block, BlockDe
 
   if (block.baseTransaction.inputs.front().type() != typeid(BaseInput))
     return false;
-  blockDetails.height = boost::get<BaseInput>(block.baseTransaction.inputs.front()).blockIndex;
+  blockDetails.height = std::get<BaseInput>(block.baseTransaction.inputs.front()).blockIndex;
 
   Crypto::Hash tmpHash = core.getBlockIdByHeight(blockDetails.height);
   blockDetails.isOrphaned = hash != tmpHash;
@@ -193,8 +191,8 @@ bool BlockchainExplorerDataBuilder::fillTransactionDetails(const Transaction& tr
   uint32_t blockHeight;
   if (!core.getBlockContainingTx(hash, blockHash, blockHeight)) {
     transactionDetails.inBlockchain = false;
-    transactionDetails.blockHeight = boost::value_initialized<uint32_t>();
-    transactionDetails.blockHash = boost::value_initialized<Crypto::Hash>();
+    transactionDetails.blockHeight = uint32_t{};
+    transactionDetails.blockHash = Crypto::Hash{};
   } else {
     transactionDetails.inBlockchain = true;
     transactionDetails.blockHeight = blockHeight;
@@ -230,7 +228,7 @@ bool BlockchainExplorerDataBuilder::fillTransactionDetails(const Transaction& tr
   if (getPaymentId(transaction, paymentId)) {
     transactionDetails.paymentId = paymentId;
   } else {
-    transactionDetails.paymentId = boost::value_initialized<Crypto::Hash>();
+    transactionDetails.paymentId = Crypto::Hash{};
   }
 
   fillTxExtra(transaction.extra, transactionDetails.extra);
@@ -251,7 +249,7 @@ bool BlockchainExplorerDataBuilder::fillTransactionDetails(const Transaction& tr
 
     if (txIn.type() == typeid(BaseInput)) {
       TransactionInputGenerateDetails txInGenDetails;
-      txInGenDetails.height = boost::get<BaseInput>(txIn).blockIndex;
+      txInGenDetails.height = std::get<BaseInput>(txIn).blockIndex;
       txInDetails.amount = 0;
       for (const TransactionOutput& out : transaction.outputs) {
         txInDetails.amount += out.amount;
@@ -259,7 +257,7 @@ bool BlockchainExplorerDataBuilder::fillTransactionDetails(const Transaction& tr
       txInDetails.input = txInGenDetails;
     } else if (txIn.type() == typeid(KeyInput)) {
       TransactionInputToKeyDetails txInToKeyDetails;
-      const KeyInput& txInToKey = boost::get<KeyInput>(txIn);
+      const KeyInput& txInToKey = std::get<KeyInput>(txIn);
       std::list<std::pair<Crypto::Hash, size_t>> outputReferences;
       if (!core.scanOutputkeysForIndices(txInToKey, outputReferences)) {
         return false;
@@ -273,7 +271,7 @@ bool BlockchainExplorerDataBuilder::fillTransactionDetails(const Transaction& tr
       txInDetails.input = txInToKeyDetails;
     } else if (txIn.type() == typeid(MultisignatureInput)) {
       TransactionInputMultisignatureDetails txInMultisigDetails;
-      const MultisignatureInput& txInMultisig = boost::get<MultisignatureInput>(txIn);
+      const MultisignatureInput& txInMultisig = std::get<MultisignatureInput>(txIn);
       txInDetails.amount = txInMultisig.amount;
       txInMultisigDetails.signatures = txInMultisig.signatureCount;
       std::pair<Crypto::Hash, size_t> outputReference;
@@ -298,20 +296,19 @@ bool BlockchainExplorerDataBuilder::fillTransactionDetails(const Transaction& tr
     }
   }
 
-  typedef boost::tuple<TransactionOutput, uint32_t> outputWithIndex;
-  auto range = boost::combine(transaction.outputs, globalIndices);
-  for (const outputWithIndex& txOutput : range) {
+  for (size_t i = 0; i < transaction.outputs.size(); ++i) {
+    const TransactionOutput& txOutput = transaction.outputs[i];
     TransactionOutputDetails txOutDetails;
-    txOutDetails.amount = txOutput.get<0>().amount;
-    txOutDetails.globalIndex = txOutput.get<1>();
+    txOutDetails.amount = txOutput.amount;
+    txOutDetails.globalIndex = globalIndices[i];
 
-    if (txOutput.get<0>().target.type() == typeid(KeyOutput)) {
+    if (txOutput.target.type() == typeid(KeyOutput)) {
       TransactionOutputToKeyDetails txOutToKeyDetails;
-      txOutToKeyDetails.txOutKey = boost::get<KeyOutput>(txOutput.get<0>().target).key;
+      txOutToKeyDetails.txOutKey = std::get<KeyOutput>(txOutput.target).key;
       txOutDetails.output = txOutToKeyDetails;
-    } else if (txOutput.get<0>().target.type() == typeid(MultisignatureOutput)) {
+    } else if (txOutput.target.type() == typeid(MultisignatureOutput)) {
       TransactionOutputMultisignatureDetails txOutMultisigDetails;
-      MultisignatureOutput txOutMultisig = boost::get<MultisignatureOutput>(txOutput.get<0>().target);
+      MultisignatureOutput txOutMultisig = std::get<MultisignatureOutput>(txOutput.target);
       txOutMultisigDetails.keys.reserve(txOutMultisig.keys.size());
       for (const Crypto::PublicKey& key : txOutMultisig.keys) {
         txOutMultisigDetails.keys.push_back(std::move(key));

@@ -109,7 +109,7 @@ bool CryptoNoteProtocolHandler::start_sync(CryptoNoteConnectionContext& context)
     assert(context.m_needed_objects.empty());
     assert(context.m_requested_objects.empty());
 
-    NOTIFY_REQUEST_CHAIN::request r = boost::value_initialized<NOTIFY_REQUEST_CHAIN::request>();
+    NOTIFY_REQUEST_CHAIN::request r = NOTIFY_REQUEST_CHAIN::request{};
     r.block_ids = m_core.buildSparseChain();
     logger(Logging::TRACE) << context << "-->>NOTIFY_REQUEST_CHAIN: m_block_ids.size()=" << r.block_ids.size();
     post_notify<NOTIFY_REQUEST_CHAIN>(*m_p2p, r, context);
@@ -246,7 +246,7 @@ int notifyAdaptor(const BinaryArray& reqBuf, CryptoNoteConnectionContext& ctx, H
   typedef typename Command::request Request;
   int command = Command::ID;
 
-  Request req = boost::value_initialized<Request>();
+  Request req = Request{};
   if (!LevinProtocol::decode(reqBuf, req)) {
     throw std::runtime_error("Failed to load_from_binary in command " + std::to_string(command));
   }
@@ -290,37 +290,16 @@ int CryptoNoteProtocolHandler::handle_notify_new_block(int command, NOTIFY_NEW_B
 		return 1;
 	}
 	
-	//checking all transactions @ incoming block
-	for (auto tx_blob_it = arg.b.txs.begin(); tx_blob_it != arg.b.txs.end(); tx_blob_it++) {
-		
-		CryptoNote::tx_verification_context tvc = boost::value_initialized<decltype(tvc)>();
-		m_core.handle_incoming_tx(asBinaryArray(*tx_blob_it), tvc, true);
-		
-		if (tvc.m_verification_failed) {
-			
-			logger(Logging::INFO) 
-				<< context 
-				<< "Transaction verification failed in the incoming block, dropping connection";
-				
-			context.misbehaved();
-			
-			return 1;
-		}
-	}
+	block_verification_context bvc{};
+	m_core.handleBlockWithTransactions(arg.b, bvc, true);
 
-	block_verification_context bvc = boost::value_initialized<block_verification_context>();
-////  
-//	logger(Logging::INFO) << "START handle_incoming_block_blob";
-	m_core.handle_incoming_block_blob(asBinaryArray(arg.b.block), bvc, true, false);
-//	logger(Logging::INFO) << "FINISH handle_incoming_block_blob";
-////  
 	if (bvc.m_verification_failed) {
 		
 		logger(Logging::DEBUGGING) 
 			<< context 
 			<< "Incoming block verification failed, dropping connection";
 
-		context.misbehaved();
+		onRefusedBlock(context, bvc);
 		
 		return 1;
 	}
@@ -343,7 +322,7 @@ int CryptoNoteProtocolHandler::handle_notify_new_block(int command, NOTIFY_NEW_B
 		
 		context.m_state = CryptoNoteConnectionContext::state_synchronizing;
 		
-		NOTIFY_REQUEST_CHAIN::request r = boost::value_initialized<NOTIFY_REQUEST_CHAIN::request>();
+		NOTIFY_REQUEST_CHAIN::request r = NOTIFY_REQUEST_CHAIN::request{};
 		
 		r.block_ids = m_core.buildSparseChain();
 		
@@ -364,7 +343,7 @@ int CryptoNoteProtocolHandler::handle_notify_new_transactions(int command, NOTIF
     return 1;
 
   for (auto tx_blob_it = arg.txs.begin(); tx_blob_it != arg.txs.end();) {
-    CryptoNote::tx_verification_context tvc = boost::value_initialized<decltype(tvc)>();
+    CryptoNote::tx_verification_context tvc = decltype(tvc){};
     m_core.handle_incoming_tx(asBinaryArray(*tx_blob_it), tvc, false);
     if (tvc.m_verification_failed) {
       logger(Logging::INFO) << context << "Tx verification failed";
@@ -510,35 +489,49 @@ int CryptoNoteProtocolHandler::handle_response_get_objects(int command, NOTIFY_R
   return 1;
 }
 // --------------------------------
+void CryptoNoteProtocolHandler::onRefusedBlock(CryptoNoteConnectionContext& context, const block_verification_context& result) {
+	if (!result.m_another_branch) {
+		context.misbehaved();
+		return;
+	}
+
+	context.m_another_branch = true;
+	context.shutdown();
+
+	const auto now = std::chrono::steady_clock::now();
+	if (m_branchWarning != std::chrono::steady_clock::time_point() && now < m_branchWarning + std::chrono::minutes(10)) {
+		return;
+	}
+	m_branchWarning = now;
+
+	uint32_t height;
+	Crypto::Hash top;
+	m_core.get_blockchain_top(height, top);
+	const uint32_t common = context.m_common_height;
+	const uint32_t depth = common != 0 && common < height ? height - common : 100;
+	logger(Logging::WARNING, Logging::BRIGHT_YELLOW) << context << "is on another branch of the chain (it has " << context.m_remote_blockchain_height
+		<< " blocks, we have " << height + 1 << "), and the rules do not let us go over to it. If the other nodes are there too, it is this node that"
+		<< " has gone astray: take off the last blocks with the command \"rollback " << depth << "\" or start it once with --rollback " << depth
+		<< ", and it will get the common chain.";
+}
+// --------------------------------
 int CryptoNoteProtocolHandler::processObjects(CryptoNoteConnectionContext& context, const std::vector<block_complete_entry>& blocks) {
 
-	for (const block_complete_entry& block_entry : blocks) {
-		
+	// Not all at once: the other connections wait meanwhile, and after a wrong block the rest is a waste
+	constexpr size_t PREPARED_BLOCKS = 64;
+
+	for (size_t i = 0; i < blocks.size(); ++i) {
+		const block_complete_entry& block_entry = blocks[i];
+
 		if (m_stop) {
 			break;
 		}
-		//process transactions
-		for (auto& tx_blob : block_entry.txs) {
-			
-			tx_verification_context tvc = boost::value_initialized<decltype(tvc)>();
-			m_core.handle_incoming_tx(asBinaryArray(tx_blob), tvc, true);
-			
-			if (tvc.m_verification_failed) {
-			  
-				logger(Logging::DEBUGGING, RED) 
-					<< context 
-					<< "transaction verification failed on NOTIFY_RESPONSE_GET_OBJECTS, \r\ntx_id = "
-					<< Common::podToHex(getBinaryArrayHash(asBinaryArray(tx_blob))) 
-					<< ", dropping connection";
-				  
-				context.misbehaved();
-				
-				return 1;
-			}
+		if (i % PREPARED_BLOCKS == 0) {
+			m_core.prepareBlocks(std::span(blocks).subspan(i, std::min(PREPARED_BLOCKS, blocks.size() - i)));
 		}
-		// process block
-		block_verification_context bvc = boost::value_initialized<block_verification_context>();
-		m_core.handle_incoming_block_blob(asBinaryArray(block_entry.block), bvc, false, false);
+
+		block_verification_context bvc{};
+		m_core.handleBlockWithTransactions(block_entry, bvc, false);
 
 		if (bvc.m_verification_failed) {
 			
@@ -546,7 +539,7 @@ int CryptoNoteProtocolHandler::processObjects(CryptoNoteConnectionContext& conte
 				<< context 
 				<< "Block verification is failed, dropping connection";
 				
-			context.misbehaved();
+			onRefusedBlock(context, bvc);
 			
 			return 1;
 		} else if (bvc.m_marked_as_orphaned) {
@@ -624,7 +617,7 @@ bool CryptoNoteProtocolHandler::request_missing_objects(CryptoNoteConnectionCont
     post_notify<NOTIFY_REQUEST_GET_OBJECTS>(*m_p2p, req, context);
   } else if (context.m_last_response_height < context.m_remote_blockchain_height - 1) {//we have to fetch more objects ids, request blockchain entry
 
-    NOTIFY_REQUEST_CHAIN::request r = boost::value_initialized<NOTIFY_REQUEST_CHAIN::request>();
+    NOTIFY_REQUEST_CHAIN::request r = NOTIFY_REQUEST_CHAIN::request{};
     r.block_ids = m_core.buildSparseChain();
     logger(Logging::TRACE) << context << "-->>NOTIFY_REQUEST_CHAIN: m_block_ids.size()=" << r.block_ids.size();
     post_notify<NOTIFY_REQUEST_CHAIN>(*m_p2p, r, context);
@@ -712,6 +705,7 @@ int CryptoNoteProtocolHandler::handle_response_chain_entry(int command, NOTIFY_R
 
   context.m_remote_blockchain_height = arg.total_height;
   context.m_last_response_height = arg.start_height + static_cast<uint32_t>(arg.m_block_ids.size()) - 1;
+  context.m_common_height = arg.start_height;
 
   context.m_needed_objects.clear();
   for (auto& bl_id : arg.m_block_ids) {

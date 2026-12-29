@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <fstream>
+#include <memory>
 #include <sstream>
 
 #include <miniupnpc/miniupnpc.h>
 #include <miniupnpc/upnpcommands.h>
 
+#include <System/Event.h>
 #include <System/InterruptedException.h>
 #include <System/Resolver.h>
 #include <System/TcpConnector.h>
@@ -318,7 +320,9 @@ void NodeServer::serialize(ISerializer& s) {
     throw std::runtime_error("unknown version");
   }
   m_peerlist.serialize(s);
-  s(m_peerId, "peer_id");
+  // It used to be kept. A node whose folder had been copied from another one took that other one for itself.
+  PeerIdType former = m_peerId;
+  s(former, "peer_id");
 }
 
 bool NodeServer::store_config() {
@@ -694,6 +698,15 @@ bool NodeServer::connectAndHandshake(const NetworkAddress& address, bool just_ta
       logger(DEBUGGING, BRIGHT_GREEN) << ctx << "CONNECTION HANDSHAKED OK AND CLOSED.";
       return true;
     }
+
+    const bool isDouble = std::any_of(m_connections.begin(), m_connections.end(), [&](const auto& item) {
+      return !item.second.m_is_income && item.second.peerId == ctx.peerId;
+    });
+    if (isDouble) {
+      logger(DEBUGGING) << ctx << "we are connected to this node by another address";
+      return false;
+    }
+
     m_peerlist.addWhite({address, ctx.peerId, static_cast<uint64_t>(time(nullptr))});
 
     if (m_stop) {
@@ -729,43 +742,59 @@ bool NodeServer::is_addr_connected(const NetworkAddress& address) const {
   });
 }
 
-bool NodeServer::connect_to_peerlist(const std::vector<NetworkAddress>& peers) {
-  for (const NetworkAddress& address : peers) {
-    if (m_stop) {
-      return false;
-    }
-    if (!is_addr_connected(address) && !isWaiting(address)) {
-      try_to_connect_and_handshake_with_new_peer(address);
-    }
+// A dead address takes five seconds, so they are tried side by side.
+void NodeServer::connectToAll(const std::vector<NetworkAddress>& addresses) {
+  struct Attempts {
+    explicit Attempts(System::Dispatcher& dispatcher) : finished(dispatcher) {}
+    System::Event finished;
+    size_t left = 0;
+  };
+  // When the node stops, the one who waits here may leave before the attempts do
+  const auto attempts = std::make_shared<Attempts>(m_dispatcher);
+  for (const NetworkAddress& address : addresses) {
+    ++attempts->left;
+    m_workingContextGroup.spawn([this, address, attempts] {
+      try {
+        try_to_connect_and_handshake_with_new_peer(address);
+      } catch (const System::InterruptedException&) {
+      } catch (const std::exception& e) {
+        logger(DEBUGGING) << "Connection to " << address << " failed: " << e.what();
+      }
+      if (--attempts->left == 0) {
+        attempts->finished.set();
+      }
+    });
   }
+  if (!addresses.empty()) {
+    attempts->finished.wait();
+  }
+}
+
+bool NodeServer::connect_to_peerlist(const std::vector<NetworkAddress>& peers) {
+  std::vector<NetworkAddress> addresses = peers;
+  std::erase_if(addresses, [this](const NetworkAddress& address) { return is_addr_connected(address) || isWaiting(address); });
+  connectToAll(addresses);
   return !m_stop;
 }
 
-bool NodeServer::make_new_connection_from_peerlist(bool white_list) {
-  std::vector<PeerlistEntry> candidates = white_list ? m_peerlist.white() : m_peerlist.gray();
-  std::erase_if(candidates, [this](const PeerlistEntry& peer) { return is_peer_used(peer) || isWaiting(peer.adr) || isBanned(peer.adr.ip); });
-
-  for (int attempt = 0; attempt < 10 && !candidates.empty() && !m_stop; ++attempt) {
-    const size_t index = random_index(std::min<size_t>(candidates.size() - 1, 20));
-    const PeerlistEntry peer = candidates[index];
-    candidates.erase(candidates.begin() + index);
-    if (!is_peer_used(peer) && try_to_connect_and_handshake_with_new_peer(peer.adr)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 bool NodeServer::make_expected_connections_count(bool white_list, size_t expected_connections) {
-  while (get_outgoing_connections_count() < expected_connections) {
-    if (m_stop) {
-      return false;
+  for (int round = 0; round < 3 && !m_stop; ++round) {
+    const size_t connected = get_outgoing_connections_count();
+    std::vector<PeerlistEntry> candidates = white_list ? m_peerlist.white() : m_peerlist.gray();
+    std::erase_if(candidates, [this](const PeerlistEntry& peer) { return is_peer_used(peer) || isWaiting(peer.adr) || isBanned(peer.adr.ip); });
+
+    std::vector<NetworkAddress> chosen;
+    while (connected + chosen.size() < expected_connections && !candidates.empty()) {
+      const size_t index = random_index(std::min<size_t>(candidates.size() - 1, 20));
+      chosen.push_back(candidates[index].adr);
+      candidates.erase(candidates.begin() + index);
     }
-    if (!make_new_connection_from_peerlist(white_list)) {
+    if (chosen.empty()) {
       break;
     }
+    connectToAll(chosen);
   }
-  return true;
+  return !m_stop;
 }
 
 bool NodeServer::connections_maker() {
@@ -997,6 +1026,8 @@ void NodeServer::connectionHandler(net_connection_id connectionId, P2pConnection
 
     if (!violation.empty() || ctx.m_misbehaved) {
       ban(ctx, violation.empty() ? "wrong data" : violation.c_str());
+    } else if (ctx.m_another_branch && !ctx.m_is_income) {
+      m_failures[ctx.m_remote] = {8, Clock::now()};
     }
 
     interrupt_object(ctx);

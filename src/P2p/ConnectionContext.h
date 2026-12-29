@@ -31,6 +31,8 @@ struct CryptoNoteConnectionContext {
   state m_state = state_befor_handshake;
   // The other side breaks the protocol or sends wrong blocks: do not talk to it for a while after the connection is closed.
   bool m_misbehaved = false;
+  // Its chain has parted from ours too long ago. Calling it again and again makes no sense.
+  bool m_another_branch = false;
   uint32_t m_wrong_transactions = 0;
   // Included in the number of peers. Not everybody who comes gets there: a node of another network does not.
   bool m_is_counted = false;
@@ -39,6 +41,7 @@ struct CryptoNoteConnectionContext {
   std::unordered_set<Crypto::Hash> m_requested_objects;
   uint32_t m_remote_blockchain_height = 0;
   uint32_t m_last_response_height = 0;
+  uint32_t m_common_height = 0;  // the last block we both have, as far as it is known
 
   void shutdown() { m_state = state_shutdown; }
   void misbehaved() {

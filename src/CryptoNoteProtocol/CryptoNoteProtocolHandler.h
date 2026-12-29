@@ -6,6 +6,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 
 #include <Common/ObserverManager.h>
 
@@ -80,7 +81,8 @@ namespace CryptoNote
     bool on_connection_synchronized();
     void updateObservedHeight(uint32_t peerHeight, const CryptoNoteConnectionContext& context);
     void recalculateMaxObservedHeight(const CryptoNoteConnectionContext& context);
-    int processObjects(CryptoNoteConnectionContext& context, const std::vector<block_complete_entry>& blocks);
+    void onRefusedBlock(CryptoNoteConnectionContext& context, const block_verification_context& result);
+  int processObjects(CryptoNoteConnectionContext& context, const std::vector<block_complete_entry>& blocks);
     Logging::LoggerRef logger;
 
   private:
@@ -92,6 +94,7 @@ namespace CryptoNote
     p2p_endpoint_stub m_p2p_stub;
     IP2pEndpoint* m_p2p;
     std::atomic<bool> m_synchronized;
+  std::chrono::steady_clock::time_point m_branchWarning{};
     std::atomic<bool> m_stop;
 
     mutable std::mutex m_observedHeightMutex;

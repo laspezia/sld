@@ -5,8 +5,7 @@
 
 #pragma once
 
-#include <boost/optional.hpp>
-#include <boost/foreach.hpp>
+#include <optional>
 #include <functional>
 
 #include "CoreRpcServerCommandsDefinitions.h"
@@ -49,7 +48,7 @@ public:
   std::string message;
 };
 
-typedef boost::optional<Common::JsonValue> OptionalId;
+typedef std::optional<Common::JsonValue> OptionalId;
 
 class JsonRpcRequest {
 public:
@@ -129,8 +128,8 @@ public:
   }
 
   void setId(const OptionalId& id) {
-    if (id.is_initialized()) {
-      psResp.insert("id", id.get());
+    if (id.has_value()) {
+      psResp.insert("id", *id);
     }
   }
 

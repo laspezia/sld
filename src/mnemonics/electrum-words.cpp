@@ -20,9 +20,8 @@
 #include <fstream>
 #include "mnemonics/electrum-words.h"
 #include <stdexcept>
-#include <boost/filesystem.hpp>
-#include <boost/crc.hpp>
-#include <boost/algorithm/string/join.hpp>
+#include <filesystem>
+#include "Common/StringTools.h"
 
 namespace
 {
@@ -149,9 +148,7 @@ namespace
         trimmed_words += *it;
       }
     }
-    boost::crc_32_type result;
-    result.process_bytes(trimmed_words.data(), trimmed_words.length());
-    return result.checksum() % crypto::ElectrumWords::seed_length;
+    return Common::crc32(trimmed_words) % crypto::ElectrumWords::seed_length;
   }
 
   /*!
@@ -206,8 +203,8 @@ namespace crypto
     {
       std::vector<std::string> seed;
 
-      boost::algorithm::trim(words);
-      boost::split(seed, words, boost::is_any_of(" "), boost::token_compress_on);
+      Common::trim(words);
+      seed = Common::split(words, " ", true);
 
       if (len % 4)
         return false;
@@ -437,8 +434,8 @@ namespace crypto
     bool get_is_old_style_seed(std::string seed)
     {
       std::vector<std::string> word_list;
-      boost::algorithm::trim(seed);
-      boost::split(word_list, seed, boost::is_any_of(" "), boost::token_compress_on);
+      Common::trim(seed);
+      word_list = Common::split(seed, " ", true);
       return word_list.size() != (seed_length + 1);
     }
   }

@@ -211,6 +211,18 @@ bool is_base64(unsigned char c) {
 
 }
 
+std::string base64Encode(const std::string& data) {
+  std::string result;
+  for (size_t i = 0; i < data.size(); i += 3) {
+    const auto byte = [&](size_t at) { return at < data.size() ? static_cast<uint8_t>(data[at]) : 0u; };
+    const uint32_t bits = byte(i) << 16 | byte(i + 1) << 8 | byte(i + 2);
+    for (size_t j = 0; j < 4; ++j) {
+      result += i + j <= data.size() ? base64chars[bits >> (18 - 6 * j) & 0x3F] : '=';
+    }
+  }
+  return result;
+}
+
 std::string base64Decode(std::string const& encoded_string) {
   size_t in_len = encoded_string.size();
   size_t i = 0;
@@ -287,36 +299,43 @@ bool saveStringToFile(const std::string& filepath, const std::string& buf) {
 }
 
 
-std::string ipAddressToString(uint32_t ip) {
-  uint8_t bytes[4];
-  bytes[0] = ip & 0xFF;
-  bytes[1] = (ip >> 8) & 0xFF;
-  bytes[2] = (ip >> 16) & 0xFF;
-  bytes[3] = (ip >> 24) & 0xFF;
-
-  char buf[16];
-  sprintf(buf, "%d.%d.%d.%d", bytes[0], bytes[1], bytes[2], bytes[3]);
-
-  return std::string(buf);
+void trim(std::string& text) {
+  const char SPACES[] = " \t\r\n\v\f";
+  const size_t from = text.find_first_not_of(SPACES);
+  text = from == std::string::npos ? std::string() : text.substr(from, text.find_last_not_of(SPACES) - from + 1);
 }
 
-bool parseIpAddressAndPort(uint32_t& ip, uint32_t& port, const std::string& addr) {
-  uint32_t v[4];
-  uint32_t localPort;
-
-  if (sscanf(addr.c_str(), "%d.%d.%d.%d:%d", &v[0], &v[1], &v[2], &v[3], &localPort) != 5) {
-    return false;
+void replaceAll(std::string& text, const std::string& from, const std::string& to) {
+  for (size_t at = 0; !from.empty() && (at = text.find(from, at)) != std::string::npos; at += to.size()) {
+    text.replace(at, from.size(), to);
   }
+}
 
-  for (int i = 0; i < 4; ++i) {
-    if (v[i] > 0xff) {
-      return false;
+std::vector<std::string> split(const std::string& text, const std::string& separators, bool skipEmpty) {
+  std::vector<std::string> parts;
+  for (size_t from = 0;;) {
+    const size_t to = text.find_first_of(separators, from);
+    std::string part = text.substr(from, to == std::string::npos ? to : to - from);
+    if (!skipEmpty || !part.empty()) {
+      parts.push_back(std::move(part));
+    }
+    if (to == std::string::npos) {
+      return parts;
+    }
+    from = to + 1;
+  }
+}
+
+// The ordinary one, as in ZIP and PNG
+uint32_t crc32(const std::string& data) {
+  uint32_t crc = 0xffffffff;
+  for (const char byte : data) {
+    crc ^= static_cast<uint8_t>(byte);
+    for (int bit = 0; bit < 8; ++bit) {
+      crc = crc >> 1 ^ (crc & 1 ? 0xedb88320 : 0);
     }
   }
-
-  ip = (v[3] << 24) | (v[2] << 16) | (v[1] << 8) | v[0];
-  port = localPort;
-  return true;
+  return ~crc;
 }
 
 std::string timeIntervalToString(uint64_t intervalInSeconds) {

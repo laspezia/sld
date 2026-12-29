@@ -79,10 +79,10 @@ void core::set_checkpoints(Checkpoints&& chk_pts) {
 	m_blockchain.setCheckpoints(std::move(chk_pts));
 }
 ////////////////////////////////////////////////////////////////////////////
-void core::init_options(boost::program_options::options_description& /*desc*/) {
+void core::init_options(Common::ProgramOptions::options_description& /*desc*/) {
 }
 ////////////////////////////////////////////////////////////////////////////
-bool core::handle_command_line(const boost::program_options::variables_map& vm) {
+bool core::handle_command_line(const Common::ProgramOptions::variables_map& vm) {
 	m_config_folder = command_line::get_arg(vm, command_line::arg_data_dir);
 	return true;
 }
@@ -123,6 +123,7 @@ bool core::init(const CoreConfig& config, const MinerConfig& minerConfig, bool l
 	bool r = m_mempool.init(m_config_folder);
 	if (!(r)) { logger(ERROR, BRIGHT_RED) << "Failed to initialize memory pool"; return false; }
 
+	m_blockchain.setCheckThreads(config.checkThreads);
 	r = m_blockchain.init(m_config_folder, load_existing);
 	if (!(r)) { logger(ERROR, BRIGHT_RED) << "Failed to initialize blockchain storage"; return false; }
 
@@ -164,7 +165,7 @@ size_t core::addChain(const std::vector<const IBlock*>& chain) {
 			Crypto::Hash txHash = NULL_HASH;
 			size_t blobSize = 0;
 			getObjectHash(tx, txHash, blobSize);
-			tx_verification_context tvc = boost::value_initialized<tx_verification_context>();
+			tx_verification_context tvc = tx_verification_context{};
 
 			if (!handleIncomingTransaction(tx, txHash, blobSize, tvc, true)) {
 				logger(ERROR, BRIGHT_RED) << "core::addChain() failed to handle transaction " << txHash << " from block " << blocksCounter << "/" << chain.size();
@@ -177,7 +178,7 @@ size_t core::addChain(const std::vector<const IBlock*>& chain) {
 			break;
 		}
 
-		block_verification_context bvc = boost::value_initialized<block_verification_context>();
+		block_verification_context bvc = block_verification_context{};
 		m_blockchain.addNewBlock(block->getBlock(), bvc);
 		if (bvc.m_marked_as_orphaned || bvc.m_verification_failed) {
 			logger(ERROR, BRIGHT_RED) << 
@@ -194,7 +195,7 @@ size_t core::addChain(const std::vector<const IBlock*>& chain) {
 // --------------------------------
 
 bool core::handle_incoming_tx(const BinaryArray& tx_blob, tx_verification_context& tvc, bool keeped_by_block) { //Deprecated. Should be removed with CryptoNoteProtocolHandler.
-  tvc = boost::value_initialized<tx_verification_context>();
+  tvc = tx_verification_context{};
   //want to process all transactions sequentially
 
   if (tx_blob.size() > m_currency.maxTxSize()) {
@@ -274,7 +275,7 @@ bool core::check_tx_inputs_keyimages_diff(const Transaction& tx) {
 	std::unordered_set<Crypto::KeyImage> ki;
 	for (const auto& in : tx.inputs) {
 		if (in.type() == typeid(KeyInput)) {
-			if (!ki.insert(boost::get<KeyInput>(in).keyImage).second)
+			if (!ki.insert(std::get<KeyInput>(in).keyImage).second)
 			return false;
 		}
 	}
@@ -319,7 +320,7 @@ bool core::get_block_template(Block& b, const AccountPublicAddress& adr, difficu
 			return false;
 		}
 
-		b = boost::value_initialized<Block>();
+		b = Block{};
 		b.majorVersion = m_blockchain.for_height_get_block_major_version(height);
 
 		b.minorVersion = BLOCK_MINOR_VERSION_0;
@@ -329,7 +330,7 @@ bool core::get_block_template(Block& b, const AccountPublicAddress& adr, difficu
 			b.rootBlock.majorVersion = BLOCK_MAJOR_VERSION_1;
 			b.rootBlock.minorVersion = BLOCK_MINOR_VERSION_0;
 			b.rootBlock.transactionCount = 1;
-			TransactionExtraMergeMiningTag mm_tag = boost::value_initialized<decltype(mm_tag)>();
+			TransactionExtraMergeMiningTag mm_tag = decltype(mm_tag){};
 
 			if (!appendMergeMiningTagToExtra(b.rootBlock.baseTransaction.extra, mm_tag)) {
 				logger(ERROR, BRIGHT_RED) 
@@ -480,7 +481,7 @@ void core::update_block_template_and_resume_mining() {
 
 bool core::handle_block_found(Block& b) {
 	
-	block_verification_context bvc = boost::value_initialized<block_verification_context>();
+	block_verification_context bvc = block_verification_context{};
 	handle_incoming_block(b, bvc, true, true);
 
 	if (bvc.m_verification_failed) {
@@ -555,6 +556,70 @@ bool core::handle_incoming_block_blob(const BinaryArray& block_blob, block_verif
 	}
 
 	return handle_incoming_block(b, bvc, control_miner, relay_block);
+}
+// --------------------------------
+void core::prepareBlocks(std::span<const block_complete_entry> entries) {
+
+	std::vector<Block> blocks;
+	for (const block_complete_entry& entry : entries) {
+		Block block;
+		if (entry.block.size() > m_currency.maxBlockBlobSize() || !fromBinaryArray(block, asBinaryArray(entry.block))) {
+			break;
+		}
+		blocks.push_back(std::move(block));
+	}
+	m_blockchain.prepareBlocks(blocks);
+}
+// --------------------------------
+void core::handleBlockWithTransactions(const block_complete_entry& entry, block_verification_context& bvc, bool control_miner) {
+
+	const BinaryArray blob = asBinaryArray(entry.block);
+	Block block;
+	if (blob.size() > m_currency.maxBlockBlobSize() || !fromBinaryArray(block, blob)) {
+		logger(INFO) << "WRONG BLOCK BLOB of " << blob.size() << " bytes, rejected";
+		bvc.m_verification_failed = true;
+		return;
+	}
+
+	if (have_block(get_block_hash(block))) {
+		bvc.m_already_exists = true;
+		return;
+	}
+
+	const std::unordered_set<Crypto::Hash> expected(block.transactionHashes.begin(), block.transactionHashes.end());
+	std::vector<Crypto::Hash> added;
+	for (const std::string& tx : entry.txs) {
+		const BinaryArray txBlob = asBinaryArray(tx);
+		const Crypto::Hash hash = getBinaryArrayHash(txBlob);
+		tx_verification_context tvc{};
+		if (expected.count(hash) != 0) {
+			handle_incoming_tx(txBlob, tvc, true);
+		} else {
+			logger(INFO) << "Transaction " << hash << " does not belong to the block it came with, rejected";
+			tvc.m_verification_failed = true;
+		}
+		if (tvc.m_added_to_pool) {
+			added.push_back(hash);
+		}
+		if (tvc.m_verification_failed) {
+			bvc.m_verification_failed = true;
+			break;
+		}
+	}
+
+	if (!bvc.m_verification_failed) {
+		handle_incoming_block(block, bvc, control_miner, false);
+	}
+
+	// Transactions of a block are taken without a fee and past the limits of the pool, so a refused block must not leave them there.
+	if (bvc.m_verification_failed || bvc.m_marked_as_orphaned) {
+		for (const Crypto::Hash& hash : added) {
+			Transaction tx;
+			size_t size = 0;
+			uint64_t fee = 0;
+			m_mempool.take_tx(hash, tx, size, fee);
+		}
+	}
 }
 // --------------------------------
 bool core::handle_incoming_block(const Block& b, block_verification_context& bvc, bool control_miner, bool relay_block) {

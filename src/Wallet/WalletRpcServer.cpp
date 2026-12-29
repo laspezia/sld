@@ -27,7 +27,7 @@ const command_line::arg_descriptor<std::string> wallet_rpc_server::arg_rpc_bind_
 const command_line::arg_descriptor<std::string> wallet_rpc_server::arg_rpc_user = { "rpc-user", "Username to use the rpc server. If authorization is not required, leave it empty", "" };
 const command_line::arg_descriptor<std::string> wallet_rpc_server::arg_rpc_password = { "rpc-password", "Password to use the rpc server. If authorization is not required, leave it empty", "" };
 
-void wallet_rpc_server::init_options(boost::program_options::options_description& desc) {
+void wallet_rpc_server::init_options(Common::ProgramOptions::options_description& desc) {
   command_line::add_arg(desc, arg_rpc_bind_ip);
   command_line::add_arg(desc, arg_rpc_bind_port);
   command_line::add_arg(desc, arg_rpc_user);
@@ -70,7 +70,7 @@ void wallet_rpc_server::send_stop_signal() {
 
 // --------------------------------
 
-bool wallet_rpc_server::handle_command_line(const boost::program_options::variables_map& vm) {
+bool wallet_rpc_server::handle_command_line(const Common::ProgramOptions::variables_map& vm) {
   m_bind_ip = command_line::get_arg(vm, arg_rpc_bind_ip);
   m_port = command_line::get_arg(vm, arg_rpc_bind_port);
   m_rpcUser = command_line::get_arg(vm, arg_rpc_user);
@@ -79,7 +79,7 @@ bool wallet_rpc_server::handle_command_line(const boost::program_options::variab
 }
 // --------------------------------
 
-bool wallet_rpc_server::init(const boost::program_options::variables_map& vm) {
+bool wallet_rpc_server::init(const Common::ProgramOptions::variables_map& vm) {
   if (!handle_command_line(vm)) {
     logger(ERROR) << "Failed to process command line in wallet_rpc_server";
     return false;

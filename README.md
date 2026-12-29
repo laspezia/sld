@@ -62,16 +62,16 @@ open them after that.
 
 ## Building
 
-CMake 3.21 or newer, a compiler with C++20, Boost 1.74 or newer.
+CMake 3.21 or newer and a compiler with C++20, nothing else.
 
-Windows, checked with Visual Studio 2026 and Boost 1.91:
+Windows, checked with Visual Studio 2026:
 
-    cmake -S . -B build -A x64 -DBOOST_ROOT=C:/boost_1_91_0 -DBOOST_LIBRARYDIR=C:/boost_1_91_0/lib64-msvc-14.5
+    cmake -S . -B build -A x64
     cmake --build build --config Release
 
 Linux, not checked for a long time:
 
-    sudo apt install build-essential cmake libboost-all-dev
+    sudo apt install build-essential cmake
     cmake -S . -B build
     cmake --build build
 

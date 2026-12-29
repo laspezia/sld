@@ -100,7 +100,7 @@ bool parseTransactionExtra(const std::vector<uint8_t> &transactionExtra, std::ve
   return true;
 }
 
-struct ExtraSerializerVisitor : public boost::static_visitor<bool> {
+struct ExtraSerializerVisitor {
   std::vector<uint8_t>& extra;
 
   ExtraSerializerVisitor(std::vector<uint8_t>& tx_extra)
@@ -140,7 +140,7 @@ bool writeTransactionExtra(std::vector<uint8_t>& tx_extra, const std::vector<Tra
   ExtraSerializerVisitor visitor(tx_extra);
 
   for (const auto& tag : tx_extra_fields) {
-    if (!boost::apply_visitor(visitor, tag)) {
+    if (!std::visit(visitor, tag.base())) {
       return false;
     }
   }
@@ -154,7 +154,7 @@ PublicKey getTransactionPublicKeyFromExtra(const std::vector<uint8_t>& tx_extra)
 
   TransactionExtraPublicKey pub_key_field;
   if (!findTransactionExtraFieldByType(tx_extra_fields, pub_key_field))
-    return boost::value_initialized<PublicKey>();
+    return PublicKey{};
 
   return pub_key_field.publicKey;
 }
@@ -228,7 +228,7 @@ std::vector<std::string> get_messages_from_extra(const std::vector<uint8_t> &ext
       continue;
     }
     std::string res;
-    if (boost::get<tx_extra_message>(f).decrypt(i, txkey, recepient_secret_key, res)) {
+    if (std::get<tx_extra_message>(f).decrypt(i, txkey, recepient_secret_key, res)) {
       result.push_back(res);
     }
     ++i;

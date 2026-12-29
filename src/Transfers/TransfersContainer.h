@@ -9,12 +9,7 @@
 #include <unordered_map>
 #include <mutex>
 
-#include <boost/multi_index_container.hpp>
-#include <boost/multi_index/hashed_index.hpp>
-#include <boost/multi_index/member.hpp>
-#include <boost/multi_index/mem_fun.hpp>
-#include <boost/multi_index/ordered_index.hpp>
-
+#include "Common/MultiIndex.h"
 #include "crypto/crypto.h"
 #include "CryptoNoteCore/CryptoNoteBasic.h"
 #include "CryptoNoteCore/CryptoNoteSerialization.h"
@@ -221,121 +216,36 @@ private:
   struct TransferUnlockHeightIndex { };
   struct TransactionOutputKeyIndex { };
 
-  typedef boost::multi_index_container<
+  struct TransactionHashIndex { };
+  struct BlockHeightIndex { };
+
+  typedef Common::MultiIndex<
     TransactionInformation,
-    boost::multi_index::indexed_by<
-    boost::multi_index::hashed_unique<BOOST_MULTI_INDEX_MEMBER(TransactionInformation, Crypto::Hash, transactionHash)>,
-    boost::multi_index::ordered_non_unique < BOOST_MULTI_INDEX_MEMBER(TransactionInformation, uint32_t, blockHeight) >
-    >
+    Common::HashedUnique<TransactionHashIndex, &TransactionInformation::transactionHash>,
+    Common::Ordered<BlockHeightIndex, &TransactionInformation::blockHeight>
   > TransactionMultiIndex;
 
-  typedef boost::multi_index_container<
+  typedef Common::MultiIndex<
     TransactionOutputInformationEx,
-    boost::multi_index::indexed_by<
-      boost::multi_index::hashed_non_unique<
-        boost::multi_index::tag<SpentOutputDescriptorIndex>,
-        boost::multi_index::const_mem_fun<
-          TransactionOutputInformationEx,
-          SpentOutputDescriptor,
-          &TransactionOutputInformationEx::getSpentOutputDescriptor>,
-        SpentOutputDescriptorHasher
-      >,
-      boost::multi_index::hashed_non_unique<
-        boost::multi_index::tag<ContainingTransactionIndex>,
-        boost::multi_index::const_mem_fun<
-          TransactionOutputInformationEx,
-          const Crypto::Hash&,
-          &TransactionOutputInformationEx::getTransactionHash>
-      >,
-      boost::multi_index::hashed_unique <
-        boost::multi_index::tag<TransactionOutputKeyIndex>,
-        boost::multi_index::const_mem_fun <
-          TransactionOutputInformationEx,
-          TransactionOutputKey,
-          &TransactionOutputInformationEx::getTransactionOutputKey>,
-        TransactionOutputKeyHasher
-      >
-    >
+    Common::Hashed<SpentOutputDescriptorIndex, &TransactionOutputInformationEx::getSpentOutputDescriptor, SpentOutputDescriptorHasher>,
+    Common::Hashed<ContainingTransactionIndex, &TransactionOutputInformationEx::getTransactionHash>,
+    Common::HashedUnique<TransactionOutputKeyIndex, &TransactionOutputInformationEx::getTransactionOutputKey, TransactionOutputKeyHasher>
   > UnconfirmedTransfersMultiIndex;
 
-  typedef boost::multi_index_container<
-    TransactionOutputInformationEx,
-    boost::multi_index::indexed_by<
-      boost::multi_index::hashed_non_unique<
-        boost::multi_index::tag<SpentOutputDescriptorIndex>,
-        boost::multi_index::const_mem_fun<
-          TransactionOutputInformationEx,
-          SpentOutputDescriptor,
-          &TransactionOutputInformationEx::getSpentOutputDescriptor>,
-        SpentOutputDescriptorHasher
-      >,
-      boost::multi_index::hashed_non_unique<
-        boost::multi_index::tag<ContainingTransactionIndex>,
-        boost::multi_index::const_mem_fun<
-          TransactionOutputInformationEx,
-          const Crypto::Hash&,
-          &TransactionOutputInformationEx::getTransactionHash>
-      >,
-      boost::multi_index::hashed_unique <
-        boost::multi_index::tag<TransactionOutputKeyIndex>,
-        boost::multi_index::const_mem_fun <
-          TransactionOutputInformationEx,
-          TransactionOutputKey,
-          &TransactionOutputInformationEx::getTransactionOutputKey>,
-        TransactionOutputKeyHasher
-      >
-    >
-  > AvailableTransfersMultiIndex;
+  typedef UnconfirmedTransfersMultiIndex AvailableTransfersMultiIndex;
 
-  typedef boost::multi_index_container<
+  typedef Common::MultiIndex<
     SpentTransactionOutput,
-    boost::multi_index::indexed_by<
-      boost::multi_index::hashed_unique<
-        boost::multi_index::tag<SpentOutputDescriptorIndex>,
-        boost::multi_index::const_mem_fun<
-    TransactionOutputInformationEx,
-          SpentOutputDescriptor,
-          &TransactionOutputInformationEx::getSpentOutputDescriptor>,
-        SpentOutputDescriptorHasher
-      >,
-      boost::multi_index::hashed_non_unique<
-        boost::multi_index::tag<ContainingTransactionIndex>,
-        boost::multi_index::const_mem_fun<
-          TransactionOutputInformationEx,
-          const Crypto::Hash&,
-          &SpentTransactionOutput::getTransactionHash>
-      >,
-      boost::multi_index::hashed_non_unique <
-        boost::multi_index::tag<SpendingTransactionIndex>,
-        boost::multi_index::const_mem_fun <
-          SpentTransactionOutput,
-          const Crypto::Hash&,
-          &SpentTransactionOutput::getSpendingTransactionHash>
-      >,
-      boost::multi_index::hashed_unique <
-        boost::multi_index::tag<TransactionOutputKeyIndex>,
-        boost::multi_index::const_mem_fun <
-          TransactionOutputInformationEx,
-          TransactionOutputKey,
-          &TransactionOutputInformationEx::getTransactionOutputKey>,
-        TransactionOutputKeyHasher
-      >
-    >
+    Common::HashedUnique<SpentOutputDescriptorIndex, &TransactionOutputInformationEx::getSpentOutputDescriptor, SpentOutputDescriptorHasher>,
+    Common::Hashed<ContainingTransactionIndex, &TransactionOutputInformationEx::getTransactionHash>,
+    Common::Hashed<SpendingTransactionIndex, &SpentTransactionOutput::getSpendingTransactionHash>,
+    Common::HashedUnique<TransactionOutputKeyIndex, &TransactionOutputInformationEx::getTransactionOutputKey, TransactionOutputKeyHasher>
   > SpentTransfersMultiIndex;
 
-  typedef boost::multi_index_container<
+  typedef Common::MultiIndex<
     TransferUnlockJob,
-    boost::multi_index::indexed_by<
-      boost::multi_index::ordered_non_unique<
-        boost::multi_index::tag<TransferUnlockHeightIndex>,
-        BOOST_MULTI_INDEX_MEMBER(TransferUnlockJob, uint32_t, unlockHeight)
-      >,
-      boost::multi_index::hashed_unique<
-        boost::multi_index::tag<TransactionOutputKeyIndex>,
-        BOOST_MULTI_INDEX_MEMBER(TransferUnlockJob, TransactionOutputKey, transactionOutputKey),
-        TransactionOutputKeyHasher
-      >
-    >
+    Common::Ordered<TransferUnlockHeightIndex, &TransferUnlockJob::unlockHeight>,
+    Common::HashedUnique<TransactionOutputKeyIndex, &TransferUnlockJob::transactionOutputKey, TransactionOutputKeyHasher>
   > TransfersUnlockMultiIndex;
 
 private:
@@ -367,7 +277,6 @@ private:
   AvailableTransfersMultiIndex m_availableTransfers;
   SpentTransfersMultiIndex m_spentTransfers;
   TransfersUnlockMultiIndex m_transfersUnlockJobs;
-  //std::unordered_map<KeyImage, KeyOutputInfo, boost::hash<KeyImage>> m_keyImages;
 
   uint32_t m_currentHeight; // current height is needed to check if a transfer is unlocked
   size_t m_transactionSpendableAge;

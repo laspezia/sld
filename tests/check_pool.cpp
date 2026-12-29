@@ -108,7 +108,7 @@ TEST("oversized extra and repeated ring members are refused, but not inside a bl
   CHECK(p.add(fat, true).m_added_to_pool);
 
   Transaction twice = p.make(10);
-  boost::get<KeyInput>(twice.inputs[0]).outputIndexes = {5, 0};
+  std::get<KeyInput>(twice.inputs[0]).outputIndexes = {5, 0};
   twice.signatures[0].resize(2);
   CHECK(p.add(twice).m_verification_failed);
   CHECK(p.pool.get_transactions_count() == 1);

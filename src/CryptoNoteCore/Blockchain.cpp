@@ -8,7 +8,6 @@
 #include <numeric>
 #include <cstdio>
 #include <cmath>
-#include <boost/foreach.hpp>
 #include "Common/Math.h"
 #include "Common/ShuffleGenerator.h"
 #include "Rpc/CoreRpcServerCommandsDefinitions.h"
@@ -201,7 +200,7 @@ Blockchain::Blockchain (const Currency & currency, tx_memory_pool & tx_pool, ILo
 	logger (INFO, BRIGHT_WHITE)
 	  << "Blockchain not loaded, generating genesis block.";
 	block_verification_context bvc =
-	  boost::value_initialized < block_verification_context > ();
+	  block_verification_context{};
 //zzx pushBlock(m_currency.genesisBlock(), get_block_hash(m_currency.genesisBlock()), bvc, 0);
 
 	pushBlock (m_currency.genesisBlock (), bvc);
@@ -652,7 +651,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
   for (auto & bl:original_chain)
       {
 	block_verification_context bvc =
-	  boost::value_initialized < block_verification_context > ();
+	  block_verification_context{};
 
 //zzx bool r = pushBlock(bl, get_block_hash(bl), bvc, ++height);
 	bool r = pushBlock (bl, bvc);
@@ -674,7 +673,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 						     blocks_ext_by_hash::iterator
 						     > &alt_chain,
 						     bool
-						     discard_disconnected_chain)
+						     discard_disconnected_chain, bool & refused)
   {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
 
@@ -728,6 +727,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 	    mainChainTxHashes.shrink_to_fit ();
 	    altChainTxHashes.clear ();
 	    altChainTxHashes.shrink_to_fit ();
+	    refused = true;
 	    return false;
 	  }
       }
@@ -751,7 +751,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
       {
 	auto ch_ent = *alt_ch_iter;
 	block_verification_context bvc =
-	  boost::value_initialized < block_verification_context > ();
+	  block_verification_context{};
 //zzx bool r = pushBlock(ch_ent->second.bl, get_block_hash(ch_ent->second.bl), bvc, ++height);  
 	bool r = pushBlock (ch_ent->second.bl, bvc);
 	if (!r || !bvc.m_added_to_main_chain)
@@ -772,7 +772,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 		 alt_ch_to_orph_iter != alt_chain.end ();
 		 alt_ch_to_orph_iter++)
 	      {
-		//block_verification_context bvc = boost::value_initialized<block_verification_context>();
+		//block_verification_context bvc = block_verification_context{};
 		//add_block_as_invalid((*alt_ch_iter)->second, (*alt_ch_iter)->first);
 		m_orthanBlocksIndex.remove ((*alt_ch_to_orph_iter)->
 					    second.bl);
@@ -789,7 +789,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
       for (auto & old_ch_ent:disconnected_chain)
 	  {
 	    block_verification_context bvc =
-	      boost::value_initialized < block_verification_context > ();
+	      block_verification_context{};
 	    bool r = handle_alternative_block (old_ch_ent,
 					       get_block_hash (old_ch_ent),
 					       bvc,
@@ -914,11 +914,10 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 
 	int max_i = timestamps.size () - 1;
 //$$
-	BOOST_REVERSE_FOREACH (auto it, alt_chain)
+	for (auto place = alt_chain.rbegin (); place != alt_chain.rend (); ++place)
 	{
-	  timestamps[max_i - count] = it->second.bl.timestamp;
-	  commulative_difficulties[max_i - count] =
-	    it->second.cumulative_difficulty;
+	  timestamps[max_i - count] = (*place)->second.bl.timestamp;
+	  commulative_difficulties[max_i - count] = (*place)->second.cumulative_difficulty;
 	  count++;
 	  if (count >= m_currency.difficultyBlocksCount ())
 	    {
@@ -962,13 +961,12 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 	return false;
       }
 
-    if (boost::get < BaseInput > (b.baseTransaction.inputs[0]).blockIndex !=
+    if (std::get< BaseInput > (b.baseTransaction.inputs[0]).blockIndex !=
 	height)
       {
 	logger (INFO,
 		BRIGHT_RED) <<
-	  "The miner transaction in block has invalid height: " << boost::get
-	  < BaseInput >
+	  "The miner transaction in block has invalid height: " << std::get< BaseInput >
 	  (b.baseTransaction.
 	   inputs[0]).blockIndex << ", expected: " << height;
 	return false;
@@ -1187,6 +1185,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 	  << " blockchain height: " << getCurrentBlockchainHeight ();
 
 	bvc.m_verification_failed = true;
+	bvc.m_another_branch = true;
 
 	return false;
       }
@@ -1308,7 +1307,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 	    return false;
 	  }
 
-	BlockEntry bei = boost::value_initialized < BlockEntry > ();
+	BlockEntry bei = BlockEntry{};
 	bei.bl = b;
 	bei.height =
 	  static_cast < uint32_t >
@@ -1341,8 +1340,8 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 
 	Crypto::Hash proof_of_work = NULL_HASH;
 
-	if (!m_currency.checkProofOfWork (m_cn_context, bei.bl, current_diff,
-					  proof_of_work))
+	if (!m_proofs.proof (bei.bl, proof_of_work)
+	    || !m_currency.checkProofOfWork (bei.bl, current_diff, proof_of_work))
 	  {
 	    logger (INFO, BRIGHT_RED)
 	      << "Block with id: " << id
@@ -1412,7 +1411,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 	      << ", checkpoint is found in alternative chain on height "
 	      << bei.height;
 
-	    bool r = switch_to_alternative_blockchain (alt_chain, true);
+	    bool r = switch_to_alternative_blockchain (alt_chain, true, bvc.m_another_branch);
 
 	    if (r)
 	      {
@@ -1443,7 +1442,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 	      << " with total alternative chain difficulty = "
 	      << bei.cumulative_difficulty << ENDL;
 
-	    bool r = switch_to_alternative_blockchain (alt_chain, false);
+	    bool r = switch_to_alternative_blockchain (alt_chain, false, bvc.m_another_branch);
 
 	    if (r)
 	      {
@@ -1644,7 +1643,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 
     COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::out_entry oen;
     oen.global_amount_index = index;
-    oen.out_key = boost::get < KeyOutput > (tx.outputs[position->output].target).key;
+    oen.out_key = std::get< KeyOutput > (tx.outputs[position->output].target).key;
     result_outs.outs.push_back (oen);
     return true;
   }
@@ -1889,7 +1888,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 	return false;
       }
 
-    out = boost::get < MultisignatureOutput > (targetOut);
+    out = std::get< MultisignatureOutput > (targetOut);
     return true;
   }
 
@@ -1927,7 +1926,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 	if (in.type () == typeid (KeyInput))
 	  {
 	    if (have_tx_keyimg_as_spent
-		(boost::get < KeyInput > (in).keyImage))
+		(std::get< KeyInput > (in).keyImage))
 	      {
 		return true;
 	      }
@@ -1963,7 +1962,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 	assert (inputIndex < tx.signatures.size ());
 	if (txin.type () == typeid (KeyInput))
 	  {
-	    const KeyInput & in_to_key = boost::get < KeyInput > (txin);
+	    const KeyInput & in_to_key = std::get< KeyInput > (txin);
 	    if (!(!in_to_key.outputIndexes.empty ()))
 	      {
 		logger (ERROR,
@@ -2001,13 +2000,13 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 /*
 zzx
       if (!isInCheckpointZone(getCurrentBlockchainHeight())) {
-        if (!validateInput(::boost::get<MultisignatureInput>(txin), transactionHash, tx_prefix_hash, tx.signatures[inputIndex])) {
+        if (!validateInput(std::get<MultisignatureInput>(txin), transactionHash, tx_prefix_hash, tx.signatures[inputIndex])) {
           return false;
         }
       }
 */
 	    if (!validateInput
-		(::boost::get < MultisignatureInput > (txin), transactionHash,
+		(std::get< MultisignatureInput > (txin), transactionHash,
 		 tx_prefix_hash, tx.signatures[inputIndex]))
 	      {
 		return false;
@@ -2089,11 +2088,11 @@ zzx
 	if (out.target.type () != typeid (KeyOutput))
 	  {
 	    logger (INFO, BRIGHT_WHITE) <<
-	      "Output have wrong type id, which=" << out.target.which ();
+	      "Output have wrong type id, which=" << out.target.index();
 	    return false;
 	  }
 
-	m_results_collector.push_back (&boost::get < KeyOutput >
+	m_results_collector.push_back (&std::get< KeyOutput >
 				       (out.target).key);
 	return true;
       }
@@ -2178,7 +2177,7 @@ zzx
 	      }
 	    else
 	      {
-		const auto & multisignatureOutput =::boost::get <
+		const auto & multisignatureOutput =std::get<
 		  MultisignatureOutput > (out.target);
 		if (multisignatureOutput.term != 0)
 		  {
@@ -2369,6 +2368,29 @@ zzx
     return true;
   }
 // --------------------------------///
+  void Blockchain::prepareBlocks (const std::vector < Block > &blocks)
+  {
+    std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
+
+    // Under the checkpoints nobody looks at the proof
+    std::vector < Block > needed;
+    uint32_t height = getCurrentBlockchainHeight ();
+    Crypto::Hash previous = getTailId ();
+    for (const Block & block:blocks)
+      {
+	if (block.previousBlockHash != previous)
+	  {
+	    break;
+	  }
+	if (!m_checkpoints.is_in_checkpoint_zone (height++))
+	  {
+	    needed.push_back (block);
+	  }
+	previous = get_block_hash (block);
+      }
+    m_proofs.prepare (needed);
+  }
+
   bool Blockchain::addNewBlock (const Block & bl_,
 				block_verification_context & bvc)
   {
@@ -2551,8 +2573,8 @@ bool Blockchain::pushBlock(const Block& blockData, const Crypto::Hash& id, block
       }
     else
       {
-	if (!m_currency.checkProofOfWork
-	    (m_cn_context, blockData, currentDifficulty, proof_of_work))
+	if (!m_proofs.proof (blockData, proof_of_work)
+	    || !m_currency.checkProofOfWork (blockData, currentDifficulty, proof_of_work))
 	  {
 	    logger (INFO, BRIGHT_WHITE) <<
 	      "Block " << blockHash << ", has too weak proof of work: " <<
@@ -2782,14 +2804,14 @@ bool Blockchain::pushBlock(const Block& blockData, const Crypto::Hash& id, block
     for (size_t i = 0; i < transaction.inputs.size (); ++i)
       {
 	if (transaction.inputs[i].type () == typeid (KeyInput)
-	    && !m_store->addSpent (::boost::get < KeyInput > (transaction.inputs[i]).keyImage))
+	    && !m_store->addSpent (std::get< KeyInput > (transaction.inputs[i]).keyImage))
 	  {
 	    logger (ERROR, BRIGHT_RED) << "Double spending transaction was pushed to blockchain.";
 	    while (i-- > 0)
 	      {
 		if (transaction.inputs[i].type () == typeid (KeyInput))
 		  {
-		    m_store->removeSpent (::boost::get < KeyInput > (transaction.inputs[i]).keyImage);
+		    m_store->removeSpent (std::get< KeyInput > (transaction.inputs[i]).keyImage);
 		  }
 	      }
 	    m_store->removeTransaction (transactionHash);
@@ -2801,7 +2823,7 @@ bool Blockchain::pushBlock(const Block& blockData, const Crypto::Hash& id, block
       {
 	if (input.type () == typeid (MultisignatureInput))
 	  {
-	    const MultisignatureInput & in =::boost::get < MultisignatureInput > (input);
+	    const MultisignatureInput & in =std::get< MultisignatureInput > (input);
 	    m_store->useMultisignature (in.amount, in.outputIndex, true);
 	  }
       }
@@ -2880,14 +2902,14 @@ bool Blockchain::pushBlock(const Block& blockData, const Crypto::Hash& id, block
       {
 	if (input.type () == typeid (KeyInput))
 	  {
-	    if (!m_store->removeSpent (::boost::get < KeyInput > (input).keyImage))
+	    if (!m_store->removeSpent (std::get< KeyInput > (input).keyImage))
 	      {
 		broken ("cannot find spent key.");
 	      }
 	  }
 	else if (input.type () == typeid (MultisignatureInput))
 	  {
-	    const MultisignatureInput & in =::boost::get < MultisignatureInput > (input);
+	    const MultisignatureInput & in =std::get< MultisignatureInput > (input);
 	    m_store->useMultisignature (in.amount, in.outputIndex, false);
 	  }
       }
@@ -2952,7 +2974,7 @@ bool Blockchain::pushBlock(const Block& blockData, const Crypto::Hash& id, block
 	    input.amount);
     assert (outputTransaction.outputs[position->output].
 	    target.type () == typeid (MultisignatureOutput));
-    const MultisignatureOutput & output =::boost::get < MultisignatureOutput >
+    const MultisignatureOutput & output =std::get< MultisignatureOutput >
       (outputTransaction.outputs[position->output].target);
     if (input.signatureCount != output.requiredSignatureCount)
       {

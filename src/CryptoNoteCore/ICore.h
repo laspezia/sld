@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <list>
 #include <utility>
+#include <span>
 #include <vector>
 #include <system_error>
 
@@ -38,6 +39,7 @@ struct MultisignatureInput;
 struct KeyInput;
 struct TransactionPrefixInfo;
 struct tx_verification_context;
+struct block_complete_entry;
 
 class ICore {
 public:
@@ -55,6 +57,10 @@ public:
   virtual void pause_mining() = 0;
   virtual void update_block_template_and_resume_mining() = 0;
   virtual bool handle_incoming_block_blob(const CryptoNote::BinaryArray& block_blob, CryptoNote::block_verification_context& bvc, bool control_miner, bool relay_block) = 0;
+  // These are going to be added next: whatever can be computed in advance by several threads is computed
+  virtual void prepareBlocks(std::span<const block_complete_entry> entries) = 0;
+  // A block of another node together with its transactions. They do not stay in the pool if the block is refused.
+  virtual void handleBlockWithTransactions(const block_complete_entry& entry, block_verification_context& bvc, bool control_miner) = 0;
   virtual bool handle_get_objects(NOTIFY_REQUEST_GET_OBJECTS_request& arg, NOTIFY_RESPONSE_GET_OBJECTS_request& rsp) = 0; //Deprecated. Should be removed with CryptoNoteProtocolHandler.
   virtual void on_synchronized() = 0;
   virtual size_t addChain(const std::vector<const IBlock*>& chain) = 0;

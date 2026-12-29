@@ -47,7 +47,7 @@ TEST("deposits are switched off, not undefined") {
   tx.inputs.push_back(input);
   CHECK(currency.getTransactionAllInputsAmount(tx) == 500);
   CHECK(hasDepositTerm(tx));
-  boost::get<MultisignatureInput>(tx.inputs[0]).term = 0;
+  std::get<MultisignatureInput>(tx.inputs[0]).term = 0;
   CHECK(!hasDepositTerm(tx));
 }
 

@@ -9,7 +9,7 @@
 #include <memory>
 #include <cstdint>
 
-#include <boost/optional.hpp>
+#include <optional>
 
 #include "INode.h"
 #include "ITransaction.h"
@@ -23,7 +23,7 @@ struct BlockchainInterval {
 
 struct CompleteBlock {
   Crypto::Hash blockHash;
-  boost::optional<CryptoNote::Block> block;
+  std::optional<CryptoNote::Block> block;
   // first transaction is always coinbase
   std::list<std::shared_ptr<ITransactionReader>> transactions;
 };

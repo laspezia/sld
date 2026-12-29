@@ -6,7 +6,7 @@
 #include "Util.h"
 #include <cstdio>
 
-#include <boost/filesystem.hpp>
+#include <filesystem>
 
 #include "CryptoNoteConfig.h"
 
@@ -273,7 +273,7 @@ std::string get_nix_version_display_string()
 #ifdef WIN32
   std::string get_special_folder_path(int nfolder, bool iscreate)
   {
-    namespace fs = boost::filesystem;
+    namespace fs = std::filesystem;
     char psz_path[MAX_PATH] = "";
 
     if(SHGetSpecialFolderPathA(NULL, psz_path, nfolder, iscreate)) {
@@ -286,7 +286,7 @@ std::string get_nix_version_display_string()
 
   std::string getDefaultDataDirectory()
   {
-    //namespace fs = boost::filesystem;
+    //namespace fs = std::filesystem;
     // Windows < Vista: C:\Documents and Settings\Username\Application Data\CRYPTONOTE_TICKER
     // Windows >= Vista: C:\Users\Username\AppData\Roaming\CRYPTONOTE_TICKER
     // Mac: ~/Library/Application Support/CRYPTONOTE_TICKER
@@ -317,8 +317,8 @@ std::string get_nix_version_display_string()
 
   bool create_directories_if_necessary(const std::string& path)
   {
-    namespace fs = boost::filesystem;
-    boost::system::error_code ec;
+    namespace fs = std::filesystem;
+    std::error_code ec;
     fs::path fs_path(path);
     if (fs::is_directory(fs_path, ec)) {
       return true;
@@ -348,8 +348,8 @@ std::string get_nix_version_display_string()
   }
 
   bool directoryExists(const std::string& path) {
-    boost::system::error_code ec;
-    return boost::filesystem::is_directory(path, ec);
+    std::error_code ec;
+    return std::filesystem::is_directory(path, ec);
   }
 
 }

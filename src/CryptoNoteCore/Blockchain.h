@@ -9,6 +9,7 @@
 
 #include "Common/ObserverManager.h"
 #include "Common/Util.h"
+#include "CryptoNoteCore/ProofChecker.h"
 #include "CryptoNoteCore/Checkpoints.h"
 #include "CryptoNoteCore/Currency.h"
 #include "CryptoNoteCore/IBlockchainStorageObserver.h"
@@ -58,6 +59,10 @@ namespace CryptoNote {
     std::vector<Crypto::Hash> getBlockIds(uint32_t startHeight, uint32_t maxCount);
 
     void setCheckpoints(Checkpoints&& chk_pts) { m_checkpoints = chk_pts; }
+    // 0 - half of what the processor has
+    void setCheckThreads(unsigned count) { m_proofs.setThreads(count); }
+    // The blocks are going to be added next
+    void prepareBlocks(const std::vector<Block>& blocks);
     bool getBlocks(uint32_t start_offset, uint32_t count, std::list<Block>& blocks, std::list<Transaction>& txs);
     bool getBlocks(uint32_t start_offset, uint32_t count, std::list<Block>& blocks);
     bool getAlternativeBlocks(std::list<Block>& blocks);
@@ -207,7 +212,7 @@ bool have_tx_keyimg_as_spent(const Crypto::KeyImage &key_im);
     const Currency& m_currency;
     tx_memory_pool& m_tx_pool;
     mutable std::recursive_mutex m_blockchain_lock; // TODO: add here reader/writer lock
-    Crypto::cn_context m_cn_context;
+    ProofChecker m_proofs;
     Tools::ObserverManager<IBlockchainStorageObserver> m_observerManager;
 
     size_t m_current_block_cumul_sz_limit;
@@ -234,7 +239,7 @@ bool have_tx_keyimg_as_spent(const Crypto::KeyImage &key_im);
     static const uint32_t IMPORT_DISPLAY_STEP = 100000;
     void importBlocks();
     bool importBlock(const BlockEntry& block, uint64_t offset, uint32_t bytes);
-    bool switch_to_alternative_blockchain(std::list<blocks_ext_by_hash::iterator>& alt_chain, bool discard_disconnected_chain);
+    bool switch_to_alternative_blockchain(std::list<blocks_ext_by_hash::iterator>& alt_chain, bool discard_disconnected_chain, bool& refused);
     bool handle_alternative_block(const Block& b, const Crypto::Hash& id, block_verification_context& bvc, bool sendNewAlternativeBlockMessage = true);
     difficulty_type get_next_difficulty_for_alternative_chain(const std::list<blocks_ext_by_hash::iterator>& alt_chain, BlockEntry& bei);
     bool prevalidate_miner_transaction(const Block& b, uint32_t height);
@@ -280,8 +285,10 @@ bool have_tx_keyimg_as_spent(const Crypto::KeyImage &key_im);
     friend class LockedBlockchainStorage;
   };
 
-  class LockedBlockchainStorage: boost::noncopyable {
+  class LockedBlockchainStorage {
   public:
+    LockedBlockchainStorage(const LockedBlockchainStorage&) = delete;
+    LockedBlockchainStorage& operator=(const LockedBlockchainStorage&) = delete;
 
     LockedBlockchainStorage(Blockchain& bc)
       : m_bc(bc), m_lock(bc.m_blockchain_lock) {}

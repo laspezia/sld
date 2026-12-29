@@ -8,17 +8,17 @@
 
 namespace check {
 
-// Quick only for the first few blocks: the difficulty of a new chain grows fast.
-inline bool mine(CryptoNote::core& core) {
+// The next block for the core, without the proof of work.
+inline bool prepare(CryptoNote::core& core, CryptoNote::Block& block, CryptoNote::difficulty_type& difficulty) {
   using namespace CryptoNote;
   const AccountPublicAddress address{generateKeyPair().publicKey, generateKeyPair().publicKey};
-  Block block{};
-  difficulty_type difficulty = 0;
   uint32_t height = 0;
-  if (!core.get_block_template(block, address, difficulty, height, {})) {
-    return false;
-  }
+  return core.get_block_template(block, address, difficulty, height, {});
+}
 
+// Quick only for the first few blocks: the difficulty of a new chain grows fast.
+inline bool prove(CryptoNote::Block& block, CryptoNote::difficulty_type difficulty) {
+  using namespace CryptoNote;
   // The proof of work covers the outer block, and the outer block names ours.
   if (block.majorVersion >= BLOCK_MAJOR_VERSION_3) {
     TransactionExtraMergeMiningTag tag;
@@ -33,7 +33,13 @@ inline bool mine(CryptoNote::core& core) {
   }
 
   Crypto::cn_context context;
-  return miner::find_nonce_for_given_block(context, block, difficulty) && core.handle_block_found(block);
+  return miner::find_nonce_for_given_block(context, block, difficulty);
+}
+
+inline bool mine(CryptoNote::core& core) {
+  CryptoNote::Block block{};
+  CryptoNote::difficulty_type difficulty = 0;
+  return prepare(core, block, difficulty) && prove(block, difficulty) && core.handle_block_found(block);
 }
 
 }  // namespace check

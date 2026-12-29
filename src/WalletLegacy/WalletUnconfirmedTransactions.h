@@ -11,7 +11,6 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <time.h>
-#include <boost/functional/hash.hpp>
 
 #include "crypto/crypto.h"
 #include "CryptoNoteCore/CryptoNoteBasic.h"
@@ -98,7 +97,7 @@ private:
   bool findUnconfirmedTransactionId(const Crypto::Hash& hash, TransactionId& id);
   bool findUnconfirmedDepositSpendingTransactionId(const Crypto::Hash& hash, TransactionId& id);
 
-  typedef std::unordered_map<Crypto::Hash, UnconfirmedTransferDetails, boost::hash<Crypto::Hash>> UnconfirmedTxsContainer;
+  typedef std::unordered_map<Crypto::Hash, UnconfirmedTransferDetails> UnconfirmedTxsContainer;
   typedef std::unordered_set<TransactionOutputId> UsedOutputsContainer;
 
   UnconfirmedTxsContainer m_unconfirmedTxs;

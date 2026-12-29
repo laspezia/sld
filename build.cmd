@@ -13,9 +13,8 @@ rem The build folder takes about a gigabyte, SOLDO_BUILD moves it to another dis
 if "%SOLDO_BUILD%"=="" if exist T:\BC set SOLDO_BUILD=T:\BC\soldo-build\main
 if "%SOLDO_BUILD%"=="" set SOLDO_BUILD=%~dp0~build
 set TREE=%SOLDO_BUILD%
-if "%BOOST_ROOT%"=="" set BOOST_ROOT=Y:\boost_1_91_0
 
-"%CMAKEDIR%\cmake.exe" -S "%~dp0." -B "%TREE%" -G "Visual Studio 18 2026" -A x64 -DBOOST_ROOT="%BOOST_ROOT:\=/%" -DBOOST_LIBRARYDIR="%BOOST_ROOT:\=/%/lib64-msvc-14.5" >"%TEMP%\soldo-cmake.log" 2>&1
+"%CMAKEDIR%\cmake.exe" -S "%~dp0." -B "%TREE%" -G "Visual Studio 18 2026" -A x64 >"%TEMP%\soldo-cmake.log" 2>&1
 if errorlevel 1 (
 	type "%TEMP%\soldo-cmake.log"
 	exit /b 1

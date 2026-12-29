@@ -9,14 +9,9 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include <boost/utility.hpp>
 
 // multi index
-#include <boost/multi_index_container.hpp>
-#include <boost/multi_index/hashed_index.hpp>
-#include <boost/multi_index/ordered_index.hpp>
-#include <boost/multi_index/member.hpp>
-
+#include "Common/MultiIndex.h"
 #include "Common/Util.h"
 #include "Common/int-util.h"
 #include "Common/ObserverManager.h"
@@ -64,12 +59,11 @@ namespace CryptoNote {
   };
 
   using CryptoNote::BlockInfo;
-  using namespace boost::multi_index;
 
   /************************************************************************/
   /*                                                                      */
   /************************************************************************/
-  class tx_memory_pool: boost::noncopyable {
+  class tx_memory_pool {
   public:
     tx_memory_pool(
       const CryptoNote::Currency& currency, 
@@ -161,11 +155,12 @@ namespace CryptoNote {
       }
     };
 
-    typedef hashed_unique<BOOST_MULTI_INDEX_MEMBER(TransactionDetails, Crypto::Hash, id)> main_index_t;
-    typedef ordered_non_unique<boost::multi_index::identity<TransactionDetails>, TransactionPriorityComparator> fee_index_t;
+    struct ById {};
+    struct ByFee {};
 
-    typedef multi_index_container<TransactionDetails,
-      indexed_by<main_index_t, fee_index_t>
+    typedef Common::MultiIndex<TransactionDetails,
+      Common::HashedUnique<ById, &TransactionDetails::id>,
+      Common::Ordered<ByFee, std::identity{}, TransactionPriorityComparator>
     > tx_container_t;
 
     typedef std::pair<uint64_t, uint64_t> GlobalOutput;

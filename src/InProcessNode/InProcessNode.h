@@ -15,7 +15,7 @@
 #include "BlockchainExplorer/BlockchainExplorerDataBuilder.h"
 
 #include <thread>
-#include <boost/asio.hpp>
+#include "Common/WorkerThread.h"
 
 namespace CryptoNote {
 
@@ -119,7 +119,6 @@ private:
   void isSynchronizedAsync(bool& syncStatus, const Callback& callback);
   std::error_code doIsSynchronized(bool& syncStatus);
 
-  void workerFunc();
   bool doShutdown();
 
   enum State {
@@ -132,9 +131,7 @@ private:
   CryptoNote::ICryptoNoteProtocolQuery& protocol;
   Tools::ObserverManager<INodeObserver> observerManager;
 
-  boost::asio::io_context ioService;
-  std::unique_ptr<std::thread> workerThread;
-  std::unique_ptr<boost::asio::executor_work_guard<boost::asio::io_context::executor_type>> work;
+  Common::WorkerThread worker;
 
   BlockchainExplorerDataBuilder blockchainExplorerDataBuilder;
 

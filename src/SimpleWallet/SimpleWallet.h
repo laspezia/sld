@@ -9,7 +9,7 @@
 #include <memory>
 #include <mutex>
 
-#include <boost/program_options/variables_map.hpp>
+#include "Common/ProgramOptions.h"
 
 #include "IWalletLegacy.h"
 #include "PasswordContainer.h"
@@ -37,7 +37,7 @@ namespace CryptoNote
 	public:
 		simple_wallet(System::Dispatcher& dispatcher, const CryptoNote::Currency& currency, Logging::LoggerManager& log);
 
-		bool init(const boost::program_options::variables_map& vm);
+		bool init(const Common::ProgramOptions::variables_map& vm);
 		bool deinit();
 		bool run();
 		void stop();
@@ -54,12 +54,10 @@ namespace CryptoNote
 		}
 
 		Logging::LoggerMessage fail_msg_writer() const {
-			auto msg = logger(Logging::ERROR, Logging::BRIGHT_RED);
-			msg << "Error: ";
-			return msg;
+			return logger(Logging::ERROR, Logging::BRIGHT_RED + "Error: ");
 		}
 
-		void handle_command_line(const boost::program_options::variables_map& vm);
+		void handle_command_line(const Common::ProgramOptions::variables_map& vm);
 
 		bool run_console_handler();
 

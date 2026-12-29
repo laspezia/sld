@@ -12,7 +12,7 @@ using namespace CryptoNote;
 namespace {
 
 bool read(NetNodeConfig& config, std::initializer_list<const char*> arguments) {
-  namespace po = boost::program_options;
+  namespace po = Common::ProgramOptions;
   std::vector<const char*> line{"sldd"};
   line.insert(line.end(), arguments);
 

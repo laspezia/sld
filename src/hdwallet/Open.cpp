@@ -2,9 +2,9 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include <hdwallet/Open.h>
+#include "Common/StringTools.h"
 
-#include <boost/algorithm/string.hpp>
-#include <boost/filesystem.hpp>
+#include <filesystem>
 
 #include <Common/Base58.h>
 
@@ -35,7 +35,7 @@ std::shared_ptr<WalletInfo> createViewWallet(CryptoNote::WalletGreen &wallet)
         std::cout << "Public " << WalletConfig::ticker << " address: ";
 
         std::getline(std::cin, address);
-        boost::algorithm::trim(address);
+        Common::trim(address);
 
         if (parseAddress(address))
         {
@@ -86,7 +86,7 @@ std::shared_ptr<WalletInfo> importGUIWallet(CryptoNote::WalletGreen &wallet)
     {
         std::cout << "GUI Private Key: ";
         std::getline(std::cin, guiPrivateKey);
-        boost::algorithm::trim(guiPrivateKey);
+        Common::trim(guiPrivateKey);
 
         if (guiPrivateKey.length() != privateKeyLen)
         {
@@ -141,7 +141,7 @@ std::shared_ptr<WalletInfo> mnemonicImportWallet(CryptoNote::WalletGreen
     {
         std::cout << "Mnemonic Phrase (25 words): ";
         std::getline(std::cin, mnemonicPhrase);
-        boost::algorithm::trim(mnemonicPhrase);
+        Common::trim(mnemonicPhrase);
     }
     while (!crypto::ElectrumWords::is_valid_mnemonic(mnemonicPhrase,
                                                      privateSpendKey,
@@ -339,7 +339,7 @@ Maybe<std::shared_ptr<WalletInfo>> openWallet(CryptoNote::WalletGreen &wallet,
             /* The message actually has a \r\n on the end but i'd prefer to
                keep just the raw string in the source so check the it starts
                with instead */
-            if (boost::starts_with(errorMsg, alreadyOpenMsg))
+            if (errorMsg.starts_with(alreadyOpenMsg))
             {
                 std::cout << WarningMsg("Could not open wallet! It is already "
                                         "open in another process.")
@@ -391,7 +391,7 @@ Crypto::SecretKey getPrivateKey(std::string msg)
         std::cout << msg;
 
         std::getline(std::cin, privateKeyString);
-        boost::algorithm::trim(privateKeyString);
+        Common::trim(privateKeyString);
 
         if (privateKeyString.length() != privateKeyLen)
         {
@@ -453,11 +453,11 @@ std::string getExistingWalletFileName(Config &config)
                       << std::endl;
         }
         /* Allow people to enter wallet name with or without file extension */
-        else if (boost::filesystem::exists(walletName))
+        else if (std::filesystem::exists(walletName))
         {
             return walletName;
         }
-        else if (boost::filesystem::exists(walletFileName))
+        else if (std::filesystem::exists(walletFileName))
         {
             return walletFileName;
         }
@@ -486,7 +486,7 @@ std::string getNewWalletFileName()
 
         const std::string walletFileName = walletName + ".wallet";
 
-        if (boost::filesystem::exists(walletFileName))
+        if (std::filesystem::exists(walletFileName))
         {
             std::cout << WarningMsg("A wallet with the filename " 
                                   + walletFileName + " already exists!")

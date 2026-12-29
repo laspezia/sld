@@ -107,14 +107,14 @@ void TimestampTransactionsIndex::serialize(ISerializer& s) {
 
 bool OrphanBlocksIndex::add(const Block& block) {
   Crypto::Hash blockHash = get_block_hash(block);
-  uint32_t blockHeight = boost::get<BaseInput>(block.baseTransaction.inputs.front()).blockIndex;
+  uint32_t blockHeight = std::get<BaseInput>(block.baseTransaction.inputs.front()).blockIndex;
   index.emplace(blockHeight, blockHash);
   return true;
 }
 
 bool OrphanBlocksIndex::remove(const Block& block) {
   Crypto::Hash blockHash = get_block_hash(block);
-  uint32_t blockHeight = boost::get<BaseInput>(block.baseTransaction.inputs.front()).blockIndex;
+  uint32_t blockHeight = std::get<BaseInput>(block.baseTransaction.inputs.front()).blockIndex;
   auto range = index.equal_range(blockHeight);
   for (auto iter = range.first; iter != range.second; ++iter) {
     if (iter->second == blockHash) {

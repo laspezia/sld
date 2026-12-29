@@ -330,7 +330,7 @@ private:
         if (input.type() != typeid(KeyInput)) {
           continue;
         }
-        const KeyInput& key = boost::get<KeyInput>(input);
+        const KeyInput& key = std::get<KeyInput>(input);
         m_images.push_back({key.keyImage, height});
         for (const uint32_t index : relative_output_offsets_to_absolute(key.outputIndexes)) {
           m_refs.push_back({key.amount, index});
@@ -409,7 +409,7 @@ public:
       }
       auto& [next, number] = found->second;
       if (next < m_refs.size() && m_refs[next] == OutputRef{output.amount, number}) {
-        m_outputs[next] = {boost::get<KeyOutput>(output.target).key, tx.unlockTime, true};
+        m_outputs[next] = {std::get<KeyOutput>(output.target).key, tx.unlockTime, true};
         ++next;
       }
       ++number;
@@ -453,7 +453,7 @@ bool isMainSubgroup(const Crypto::KeyImage& image) {
 }
 
 void checkRing(Ring& ring) {
-  const KeyInput& input = boost::get<KeyInput>(ring.tx->inputs[ring.input]);
+  const KeyInput& input = std::get<KeyInput>(ring.tx->inputs[ring.input]);
   const auto& signatures = ring.tx->signatures[ring.input];
   const Crypto::Hash prefix = getObjectHash(static_cast<const TransactionPrefix&>(*ring.tx));
 
@@ -474,7 +474,7 @@ void collectRings(const StoredBlock& stored, uint32_t height, bool wanted, const
       if (tx.inputs[i].type() != typeid(KeyInput)) {
         continue;
       }
-      const KeyInput& input = boost::get<KeyInput>(tx.inputs[i]);
+      const KeyInput& input = std::get<KeyInput>(tx.inputs[i]);
       Ring ring{height, &tx, i, {}, {}};
       for (const uint32_t index : relative_output_offsets_to_absolute(input.outputIndexes)) {
         const RingOutputs::Output* output = outputs.find(input.amount, index);

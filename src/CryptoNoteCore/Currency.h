@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <string>
 #include <vector>
-#include <boost/utility.hpp>
 #include "../CryptoNoteConfig.h"
 #include "../crypto/hash.h"
 #include "../Logging/LoggerRef.h"
@@ -123,9 +122,8 @@ public:
 	difficulty_type nextDifficultyOld(std::vector<uint64_t> timestamps, std::vector<difficulty_type> cumulativeDifficulties, size_t height) const;
 	difficulty_type nextDifficultyZawy(std::vector<uint64_t> timestamps, std::vector<difficulty_type> cumulativeDifficulties, size_t _difficultyWindow) const;
 	
-  bool checkProofOfWorkV1(Crypto::cn_context& context, const Block& block, difficulty_type currentDiffic, Crypto::Hash& proofOfWork) const;
-  bool checkProofOfWorkV2(Crypto::cn_context& context, const Block& block, difficulty_type currentDiffic, Crypto::Hash& proofOfWork) const;
-  bool checkProofOfWorkV7(Crypto::cn_context& context, const Block& block, difficulty_type currentDiffic, Crypto::Hash& proofOfWork) const;
+  // The hash is of this block, see getProofOfWorkBlob()
+  bool checkProofOfWork(const Block& block, difficulty_type difficulty, const Crypto::Hash& proofOfWork) const;
   bool checkProofOfWork(Crypto::cn_context& context, const Block& block, difficulty_type currentDiffic, Crypto::Hash& proofOfWork) const;
 
   size_t getApproximateMaximumInputCount(size_t transactionSize, size_t outputCount, size_t mixinCount) const;
@@ -217,7 +215,7 @@ private:
   friend class CurrencyBuilder;
 };
 
-class CurrencyBuilder : boost::noncopyable {
+class CurrencyBuilder {
 public:
   CurrencyBuilder(Logging::ILogger& log);
 

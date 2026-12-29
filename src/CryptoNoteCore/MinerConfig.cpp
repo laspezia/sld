@@ -19,13 +19,13 @@ MinerConfig::MinerConfig() {
   miningThreads = 0;
 }
 
-void MinerConfig::initOptions(boost::program_options::options_description& desc) {
+void MinerConfig::initOptions(Common::ProgramOptions::options_description& desc) {
   command_line::add_arg(desc, arg_extra_messages);
   command_line::add_arg(desc, arg_start_mining);
   command_line::add_arg(desc, arg_mining_threads);
 }
 
-void MinerConfig::init(const boost::program_options::variables_map& options) {
+void MinerConfig::init(const Common::ProgramOptions::variables_map& options) {
   if(command_line::has_arg(options, arg_extra_messages)) {
     extraMessages = command_line::get_arg(options, arg_extra_messages);
   }

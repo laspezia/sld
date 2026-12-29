@@ -3,6 +3,7 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "Common/HashCombine.h"
 #include "TransfersContainer.h"
 #include "IWalletLegacy.h"
 #include "Common/StdInputStream.h"
@@ -106,8 +107,8 @@ namespace {
 
 size_t TransactionOutputKey::hash() const {
   size_t hash = 0;
-  boost::hash_combine(hash, transactionHash);
-  boost::hash_combine(hash, outputInTransaction);
+  Common::hashCombine(hash, transactionHash);
+  Common::hashCombine(hash, outputInTransaction);
 
   return hash;
 }
@@ -169,8 +170,8 @@ size_t SpentOutputDescriptor::hash() const {
     static_assert(sizeof(size_t) < sizeof(*m_keyImage), "sizeof(size_t) < sizeof(*m_keyImage)");
     return *reinterpret_cast<const size_t*>(m_keyImage->data);
   } else if (m_type == TransactionTypes::OutputType::Multisignature) {
-    size_t hashValue = boost::hash_value(m_amount);
-    boost::hash_combine(hashValue, m_globalOutputIndex);
+    size_t hashValue = std::hash<uint64_t>()(m_amount);
+    Common::hashCombine(hashValue, m_globalOutputIndex);
     return hashValue;
   } else {
     assert(false);
@@ -532,7 +533,7 @@ void TransfersContainer::detach(uint32_t height, std::vector<Crypto::Hash>& dele
   std::lock_guard<std::mutex> lk(m_mutex);
 
   auto& spendingTransactionIndex = m_spentTransfers.get<SpendingTransactionIndex>();
-  auto& blockHeightIndex = m_transactions.get<1>();
+  auto& blockHeightIndex = m_transactions.get<BlockHeightIndex>();
   auto it = blockHeightIndex.end();
   while (it != blockHeightIndex.begin()) {
     --it;

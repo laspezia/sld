@@ -136,9 +136,9 @@ private:
 
   //----------------- outgoing connections ----------------
   bool connections_maker();
+  void connectToAll(const std::vector<NetworkAddress>& addresses);
   bool connect_to_peerlist(const std::vector<NetworkAddress>& peers);
   bool make_expected_connections_count(bool white_list, size_t expected_connections);
-  bool make_new_connection_from_peerlist(bool white_list);
   bool try_to_connect_and_handshake_with_new_peer(const NetworkAddress& address, bool just_take_peerlist = false);
   bool connectAndHandshake(const NetworkAddress& address, bool just_take_peerlist);
   bool handshake(LevinProtocol& proto, P2pConnectionContext& context, bool just_take_peerlist);

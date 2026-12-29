@@ -37,7 +37,7 @@
 #include <map>
 #include <cstdint>
 #include <vector>
-#include <boost/algorithm/string.hpp>
+#include "Common/StringTools.h"
 //#include "crypto/crypto.h"  // for declaration of crypto::secret_key
 #include <CryptoTypes.h>
 #include "crypto/electrum-words.h"
@@ -60,7 +60,7 @@ namespace Crypto
 
       std::vector<std::string> wlist;
 
-      boost::split(wlist, words, boost::is_any_of(" "));
+      wlist = Common::split(words, " ");
 
       // error on non-compliant word list
       if (wlist.size() != 12 && wlist.size() != 24) return false;

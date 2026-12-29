@@ -8,13 +8,14 @@ endif()
 
 option(SOLDO_WALLETS "Build wallets, payment gate and miner" ON)
 option(SOLDO_TESTS "Build tests" ON)
-option(SOLDO_STATIC "Link the runtime and Boost statically" ${MSVC})
+option(SOLDO_STATIC "Link the runtime statically" ${MSVC})
 # "native" binaries do not start on older processors, so it is never the default.
 set(SOLDO_ARCH "" CACHE STRING "GCC/Clang -march value, empty for a portable binary")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_C_STANDARD 11)
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
@@ -52,15 +53,6 @@ else()
   set(SOLDO_SYSTEM Platform/Linux/System)
 endif()
 
-set(Boost_USE_STATIC_LIBS ${SOLDO_STATIC})
-set(Boost_USE_STATIC_RUNTIME ${SOLDO_STATIC})
-if(POLICY CMP0167)
-  # The prebuilt Windows archive has no BoostConfig.cmake, only the old module finds it.
-  cmake_policy(SET CMP0167 OLD)
-endif()
-set(Boost_NO_WARN_NEW_VERSIONS ON)
-# Boost.System is header-only since 1.69 and has no library at all since 1.89.
-find_package(Boost 1.74 REQUIRED COMPONENTS filesystem thread date_time chrono regex serialization program_options)
 find_package(Threads REQUIRED)
 
 if(NOT WIN32)
@@ -83,7 +75,6 @@ include_directories(
 if(MSVC)
   include_directories(SYSTEM src/Platform/msc)
 endif()
-include_directories(SYSTEM ${Boost_INCLUDE_DIRS})
 
 configure_file(src/version.h.in version/version.h)
 
