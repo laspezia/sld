@@ -91,14 +91,21 @@ static void fill_block(__m256i *state, const block *ref_block,
         }
     }
 
+    /* In variables of their own: not every compiler keeps the elements of an array in registers, half of the speed is lost then */
     for (i = 0; i < 4; ++i) {
-        BLAKE2_ROUND_1(state[8 * i + 0], state[8 * i + 4], state[8 * i + 1], state[8 * i + 5],
-                       state[8 * i + 2], state[8 * i + 6], state[8 * i + 3], state[8 * i + 7]);
+        __m256i a0 = state[8 * i + 0], a1 = state[8 * i + 1], a2 = state[8 * i + 2], a3 = state[8 * i + 3];
+        __m256i a4 = state[8 * i + 4], a5 = state[8 * i + 5], a6 = state[8 * i + 6], a7 = state[8 * i + 7];
+        BLAKE2_ROUND_1(a0, a4, a1, a5, a2, a6, a3, a7);
+        state[8 * i + 0] = a0; state[8 * i + 1] = a1; state[8 * i + 2] = a2; state[8 * i + 3] = a3;
+        state[8 * i + 4] = a4; state[8 * i + 5] = a5; state[8 * i + 6] = a6; state[8 * i + 7] = a7;
     }
 
     for (i = 0; i < 4; ++i) {
-        BLAKE2_ROUND_2(state[ 0 + i], state[ 4 + i], state[ 8 + i], state[12 + i],
-                       state[16 + i], state[20 + i], state[24 + i], state[28 + i]);
+        __m256i a0 = state[ 0 + i], a1 = state[ 4 + i], a2 = state[ 8 + i], a3 = state[12 + i];
+        __m256i a4 = state[16 + i], a5 = state[20 + i], a6 = state[24 + i], a7 = state[28 + i];
+        BLAKE2_ROUND_2(a0, a1, a2, a3, a4, a5, a6, a7);
+        state[ 0 + i] = a0; state[ 4 + i] = a1; state[ 8 + i] = a2; state[12 + i] = a3;
+        state[16 + i] = a4; state[20 + i] = a5; state[24 + i] = a6; state[28 + i] = a7;
     }
 
     for (i = 0; i < ARGON2_HWORDS_IN_BLOCK; i++) {
