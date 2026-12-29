@@ -1,16 +1,22 @@
 # Soldo
 
-Soldo (SLD) is a coin of the CryptoNote family: ring signatures, one-time addresses, a block every 2 minutes (every 20 seconds before the
-fork, see `ReleaseNotes.txt`).
-The proof of work is a light variant of CryptoNight, any computer can mine.
+Soldo (SLD) is a coin of the CryptoNote family: ring signatures, one-time addresses, a block every 2 minutes. The proof of
+work is Argon2d with 4 MB of memory, any computer can mine.
+
+This is how it is from block 14 500 000 on, about the 29th of January 2027. Until then a block comes every 20 seconds and the proof of
+work is a variant of CryptoNight. **Programs older than build 782 stop at that block, update before it.** What else changes there is in
+`ReleaseNotes.txt`.
 
 | Program | What it is |
 |---|---|
 | `sldd` | the node: keeps the chain, talks to other nodes, mines |
+| `slddsvc` | the same node as a Windows service |
 | `sldw` | the wallet in the console |
 | `sldwhd` | another wallet in the console, several addresses in one file |
 | `sldp` | the payment service with JSON-RPC, for shops and exchanges |
 | `sldm` | a separate miner |
+
+There is also `sldg` in the sources, it makes the first block of a new coin.
 
 Releases: https://github.com/monselice/sld/releases
 
@@ -89,6 +95,9 @@ be open in the firewall and on the router; the node asks the router itself by UP
 The wallet needs a running node; `--daemon-address host:port` names one on another computer. If that node asks for a password,
 put it there too: `--daemon-address name:password@host:port`. The same goes for `sldwhd`, `sldp` and `sldm`. Write down the seed of 25 words:
 it restores the wallet when the file is lost.
+
+1 SLD of the programs before build 782 is shown as 100 SLD now. It is the same money, but when you talk about a sum with somebody who has
+an old program, say which one you mean.
 
 Wallet files made by versions before 782 are read, and become about 900 times smaller when saved. An older program will not
 open them after that.

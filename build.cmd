@@ -1,5 +1,5 @@
 @echo off
-rem build.cmd [Debug|Release] [target] - configure if needed, build, run the checks, put the programs into Z:\_OUT
+rem build.cmd [Debug|Release] [target] - configure if needed, build, run the checks, put the programs into Z:\_OUT if there is such a folder
 rem Targets: Daemon (default), checks, ALL_BUILD (with wallets and miner)
 setlocal
 set CFG=%~1
@@ -26,5 +26,5 @@ if errorlevel 1 exit /b 1
 "%CMAKEDIR%\ctest.exe" --test-dir "%TREE%" -C %CFG% --output-on-failure
 if errorlevel 1 exit /b 1
 
-if /i "%CFG%"=="Release" for %%f in ("%TREE%\src\Release\sld*.exe") do copy /y "%%f" "Z:\_OUT\" >nul
+if /i "%CFG%"=="Release" if exist "Z:\_OUT\" for %%f in ("%TREE%\src\Release\sld*.exe") do copy /y "%%f" "Z:\_OUT\" >nul
 exit /b 0
