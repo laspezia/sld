@@ -8,7 +8,7 @@
 #include <sys/epoll.h>
 #include "ErrorMessage.h"
 #include <System/InterruptedException.h>
-#include <System/Ipv4Address.h>
+#include <System/NativeAddress.h>
 #include <unistd.h>
 
 namespace System
@@ -318,17 +318,16 @@ namespace System
         return transferred;
     }
 
-    std::pair<Ipv4Address, uint16_t> TcpConnection::getPeerAddressAndPort() const
+    std::pair<IpAddress, uint16_t> TcpConnection::getPeerAddressAndPort() const
     {
-        sockaddr_in addr;
+        sockaddr_storage addr;
         socklen_t size = sizeof(addr);
         if (getpeername(connection, reinterpret_cast<sockaddr *>(&addr), &size) != 0)
         {
             throw std::runtime_error("TcpConnection::getPeerAddress, getpeername failed, " + lastErrorMessage());
         }
 
-        assert(size == sizeof(sockaddr_in));
-        return std::make_pair(Ipv4Address(htonl(addr.sin_addr.s_addr)), htons(addr.sin_port));
+        return fromNative(addr);
     }
 
     TcpConnection::TcpConnection(Dispatcher &dispatcher, int socket): dispatcher(&dispatcher), connection(socket)

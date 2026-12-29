@@ -11,10 +11,8 @@
 #include <boost/foreach.hpp>
 #include "Common/Math.h"
 #include "Common/ShuffleGenerator.h"
-#include "Common/StdInputStream.h"
-#include "Common/StdOutputStream.h"
 #include "Rpc/CoreRpcServerCommandsDefinitions.h"
-#include "Serialization/BinarySerializationTools.h"
+#include "BlockchainExplorer/BlockchainExplorerDataBuilder.h"
 #include "CryptoNoteTools.h"
 #include "TransactionExtra.h"
 #include "CryptoNoteConfig.h"
@@ -23,22 +21,6 @@
 
 using namespace Logging;
 using namespace Common;
-
-namespace
-{
-  std::string appendPath (const std::string & path,
-			  const std::string & fileName)
-  {
-    std::string result = path;
-    if (!result.empty ())
-      {
-	result += '/';
-      }
-
-    result += fileName;
-    return result;
-  }
-}
 
 namespace std
 {
@@ -54,334 +36,8 @@ namespace std
   }
 }
 
-#define CURRENT_BLOCKCACHE_STORAGE_ARCHIVE_VER 3
-#define CURRENT_BLOCKCHAININDICES_STORAGE_ARCHIVE_VER 1
-
 namespace CryptoNote
 {
-  class BlockCacheSerializer;
-  class BlockchainIndicesSerializer;
-}
-
-namespace CryptoNote
-{
-
-  template < typename K, typename V, typename Hash >
-    bool serialize (google::sparse_hash_map < K, V, Hash > &value,
-		    Common::StringView name,
-		    CryptoNote::ISerializer & serializer)
-  {
-    return serializeMap (value, name, serializer,[&value] (size_t size)
-			 {
-			 value.resize (size);}
-    );
-  }
-
-  template < typename K, typename Hash >
-    bool serialize (google::sparse_hash_set < K, Hash > &value,
-		    Common::StringView name,
-		    CryptoNote::ISerializer & serializer)
-  {
-    size_t size = value.size ();
-    if (!serializer.beginArray (size, name))
-      {
-	return false;
-      }
-
-    if (serializer.type () == ISerializer::OUTPUT)
-      {
-      for (auto & key:value)
-	  {
-	    serializer (const_cast < K & >(key), "");
-	  }
-      }
-    else
-      {
-	value.resize (size);
-	while (size--)
-	  {
-	    K key;
-	    serializer (key, "");
-	    value.insert (key);
-	  }
-      }
-
-    serializer.endArray ();
-    return true;
-  }
-
-// custom serialization to speedup cache loading
-  bool serialize (std::vector < std::pair < Blockchain::TransactionIndex,
-		  uint16_t >> &value, Common::StringView name,
-		  CryptoNote::ISerializer & s)
-  {
-    const size_t elementSize =
-      sizeof (std::pair < Blockchain::TransactionIndex, uint16_t >);
-    size_t size = value.size () * elementSize;
-
-    if (!s.beginArray (size, name))
-      {
-	return false;
-      }
-
-    if (s.type () == CryptoNote::ISerializer::INPUT)
-      {
-	if (size % elementSize != 0)
-	  {
-	    throw std::runtime_error ("Invalid vector size");
-	  }
-	value.resize (size / elementSize);
-      }
-
-    if (size)
-      {
-	s.binary (value.data (), size, "");
-      }
-
-    s.endArray ();
-    return true;
-  }
-
-  void serialize (Blockchain::TransactionIndex & value, ISerializer & s)
-  {
-    s (value.block, "block");
-    s (value.transaction, "tx");
-  }
-
-  class BlockCacheSerializer
-  {
-
-  public:
-    BlockCacheSerializer (Blockchain & bs, const Crypto::Hash lastBlockHash,
-			  ILogger & logger):m_bs (bs),
-      m_lastBlockHash (lastBlockHash), m_loaded (false), logger (logger,
-								 "BlockCacheSerializer")
-    {
-    }
-
-    void load (const std::string & filename)
-    {
-      try
-      {
-	std::ifstream stdStream (filename, std::ios::binary);
-	if (!stdStream)
-	  {
-	    return;
-	  }
-
-	StdInputStream stream (stdStream);
-	BinaryInputStreamSerializer s (stream);
-	CryptoNote::serialize (*this, s);
-      }
-      catch (std::exception & e)
-      {
-	logger (WARNING) << "loading failed: " << e.what ();
-      }
-    }
-
-    bool save (const std::string & filename)
-    {
-      try
-      {
-	std::ofstream file (filename, std::ios::binary);
-	if (!file)
-	  {
-	    return false;
-	  }
-
-	StdOutputStream stream (file);
-	BinaryOutputStreamSerializer s (stream);
-	CryptoNote::serialize (*this, s);
-      }
-      catch (std::exception &)
-      {
-	return false;
-      }
-
-      return true;
-    }
-
-    void serialize (ISerializer & s)
-    {
-      auto start = std::chrono::steady_clock::now ();
-
-      uint8_t version = CURRENT_BLOCKCACHE_STORAGE_ARCHIVE_VER;
-      s (version, "version");
-
-      // ignore old versions, do rebuild
-      if (version < CURRENT_BLOCKCACHE_STORAGE_ARCHIVE_VER)
-	{
-	  return;
-	}
-
-      std::string operation;
-      if (s.type () == ISerializer::INPUT)
-	{
-	  operation = "- loading ";
-	  Crypto::Hash blockHash;
-	  s (blockHash, "last_block");
-
-	  if (blockHash != m_lastBlockHash)
-	    {
-	      return;
-	    }
-
-	}
-      else
-	{
-	  operation = "- saving ";
-	  s (m_lastBlockHash, "last_block");
-	}
-
-      logger (INFO) << operation << "block index...";
-      s (m_bs.m_blockIndex, "block_index");
-
-      logger (INFO) << operation << "transaction map...";
-      s (m_bs.m_transactionMap, "transactions");
-
-      logger (INFO) << operation << "spent keys...";
-      s (m_bs.m_spent_keys, "spent_keys");
-
-      logger (INFO) << operation << "outputs...";
-      s (m_bs.m_outputs, "outputs");
-
-      logger (INFO) << operation << "multi-signature outputs...";
-      s (m_bs.m_multisignatureOutputs, "multisig_outputs");
-
-      logger (INFO) << operation << "deposit index...";
-      s (m_bs.m_depositIndex, "deposit_index");
-
-      auto dur = std::chrono::steady_clock::now () - start;
-
-      logger (INFO) << "Serialization time: " << std::chrono::duration_cast <
-	std::chrono::milliseconds > (dur).count () << "ms";
-
-      m_loaded = true;
-    }
-
-    bool loaded () const
-    {
-      return m_loaded;
-    }
-
-  private:
-
-      LoggerRef logger;
-    bool m_loaded;
-    Blockchain & m_bs;
-    Crypto::Hash m_lastBlockHash;
-  };
-
-  class BlockchainIndicesSerializer
-  {
-
-  public:
-    BlockchainIndicesSerializer (Blockchain & bs,
-				 const Crypto::Hash lastBlockHash,
-				 ILogger & logger):m_bs (bs),
-      m_lastBlockHash (lastBlockHash), m_loaded (false), logger (logger,
-								 "BlockchainIndicesSerializer")
-    {
-    }
-
-    void serialize (ISerializer & s)
-    {
-
-      uint8_t version = CURRENT_BLOCKCHAININDICES_STORAGE_ARCHIVE_VER;
-
-      KV_MEMBER (version);
-
-      // ignore old versions, do rebuild
-      if (version != CURRENT_BLOCKCHAININDICES_STORAGE_ARCHIVE_VER)
-	{
-	  return;
-	}
-
-      std::string operation;
-
-      if (s.type () == ISerializer::INPUT)
-	{
-	  operation = "- loading ";
-
-	  Crypto::Hash blockHash;
-	  s (blockHash, "blockHash");
-
-	  if (blockHash != m_lastBlockHash)
-	    {
-	      return;
-	    }
-
-	}
-      else
-	{
-	  operation = "- saving ";
-	  s (m_lastBlockHash, "blockHash");
-	}
-
-      logger (INFO) << operation << "paymentID index...";
-      s (m_bs.m_paymentIdIndex, "paymentIdIndex");
-
-      logger (INFO) << operation << "timestamp index...";
-      s (m_bs.m_timestampIndex, "timestampIndex");
-
-      logger (INFO) << operation << "generated transactions index...";
-      s (m_bs.m_generatedTransactionsIndex, "generatedTransactionsIndex");
-
-      m_loaded = true;
-    }
-
-    template < class Archive > void serialize (Archive & ar,
-					       unsigned int version)
-    {
-
-      // ignore old versions, do rebuild
-      if (version < CURRENT_BLOCKCHAININDICES_STORAGE_ARCHIVE_VER)
-	return;
-
-      std::string operation;
-      if (Archive::is_loading::value)
-	{
-	  operation = "- loading ";
-	  Crypto::Hash blockHash;
-	  ar & blockHash;
-
-	  if (blockHash != m_lastBlockHash)
-	    {
-	      return;
-	    }
-
-	}
-      else
-	{
-	  operation = "- saving ";
-	  ar & m_lastBlockHash;
-	}
-
-      logger (INFO) << operation << "paymentID index...";
-      ar & m_bs.m_paymentIdIndex;
-
-      logger (INFO) << operation << "timestamp index...";
-      ar & m_bs.m_timestampIndex;
-
-      logger (INFO) << operation << "generated transactions index...";
-      ar & m_bs.m_generatedTransactionsIndex;
-
-      m_loaded = true;
-    }
-
-    bool loaded () const
-    {
-      return m_loaded;
-    }
-
-  private:
-
-      LoggerRef logger;
-    bool m_loaded;
-    Blockchain & m_bs;
-    Crypto::Hash m_lastBlockHash;
-  };
-
 
 Blockchain::Blockchain (const Currency & currency, tx_memory_pool & tx_pool, ILogger & logger):
   logger (logger, "Blockchain"),
@@ -395,11 +51,6 @@ Blockchain::Blockchain (const Currency & currency, tx_memory_pool & tx_pool, ILo
 //m_upgradeDetectorV4(currency, m_blocks, BLOCK_MAJOR_VERSION_4, logger) 
   {
 
-    m_outputs.set_deleted_key (0);
-    m_multisignatureOutputs.set_deleted_key (0);
-    Crypto::KeyImage nullImage =
-      boost::value_initialized < decltype (nullImage) > ();
-    m_spent_keys.set_deleted_key (nullImage);
   }
 
   bool Blockchain::addObserver (IBlockchainStorageObserver * observer)
@@ -499,13 +150,13 @@ Blockchain::Blockchain (const Currency & currency, tx_memory_pool & tx_pool, ILo
   bool Blockchain::haveTransaction (const Crypto::Hash & id)
   {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    return m_transactionMap.find (id) != m_transactionMap.end ();
+    return m_store->transaction (id).has_value ();
   }
 
   bool Blockchain::have_tx_keyimg_as_spent (const Crypto::KeyImage & key_im)
   {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    return m_spent_keys.find (key_im) != m_spent_keys.end ();
+    return m_store->isSpent (key_im);
   }
 
   uint32_t Blockchain::getCurrentBlockchainHeight ()
@@ -529,43 +180,21 @@ Blockchain::Blockchain (const Currency & currency, tx_memory_pool & tx_pool, ILo
 
     m_config_folder = config_folder;
 
-    if (!m_blocks.open
-	(appendPath (config_folder, m_currency.blocksFileName ()),
-	 appendPath (config_folder, m_currency.blockIndexesFileName ()),
-	 1024))
-      {
-	return false;
-      }
-
-    if (load_existing && !m_blocks.empty ())
-      {
-	logger (INFO, BRIGHT_WHITE) << "Loading blockchain...";
-	BlockCacheSerializer loader (*this,
-				     get_block_hash (m_blocks.back ().bl),
-				     logger.getLogger ());
-	loader.load (appendPath
-		     (config_folder, m_currency.blocksCacheFileName ()));
-
-	if (!loader.loaded ())
-	  {
-	    logger (WARNING,
-		    BRIGHT_YELLOW) <<
-	      "No blockchain cache found, rebuilding...";
-	    rebuildCache ();
-	  }
-
-	loadBlockchainIndices ();
-
-//    m_checkpoints.load_checkpoints();
-//    logger(Logging::INFO) << "Loading checkpoints";
-//    m_checkpoints.load_checkpoints_from_dns();    
-//    logger(Logging::INFO) << "Loading DNS checkpoints";
-
-      }
-    else
-      {
-	m_blocks.clear ();
-      }
+    try
+    {
+      logger (INFO, BRIGHT_WHITE) << "Loading blockchain...";
+      m_store = std::make_unique < ChainStore > (config_folder, m_currency.blocksFileName ());
+      m_blocks.attach (*m_store);
+      if (load_existing)
+	{
+	  importBlocks ();
+	}
+    }
+    catch (const std::exception & e)
+    {
+      logger (ERROR, BRIGHT_RED) << e.what ();
+      return false;
+    }
 
     if (m_blocks.empty ())
       {
@@ -641,132 +270,126 @@ bool Blockchain::checkCheckpoints(uint32_t& lastValidCheckpointHeight) {
 }
 */
 
-  void Blockchain::rebuildCache ()
+  // The blocks of an old daemon, or of this one after the folder "index" has been deleted: they are in the file, only the
+  // index has to be made. Can be interrupted at any time, the next start goes on.
+  void Blockchain::importBlocks ()
   {
-    logger (INFO, BRIGHT_WHITE) << "Rebuilding cache";
-
-    std::chrono::steady_clock::time_point timePoint =
-      std::chrono::steady_clock::now ();
-    m_blockIndex.clear ();
-    m_transactionMap.clear ();
-    m_spent_keys.clear ();
-    m_outputs.clear ();
-    m_multisignatureOutputs.clear ();
-    for (uint32_t b = 0; b < m_blocks.size (); ++b)
+    if (m_store->blockCount () == 0 && m_store->fileSize () != 0)
       {
-	if (b % REBUILD_CACHE_DISPLAY_STEP == 0)
-	  {
-	    logger (INFO,
-		    BLUE) << "Height " << b << " of " << m_blocks.size ();
-	  }
-	const BlockEntry & block = m_blocks[b];
-	Crypto::Hash blockHash = get_block_hash (block.bl);
-	m_blockIndex.push (blockHash);
-	uint64_t interest = 0;
-	for (uint16_t t = 0; t < block.transactions.size (); ++t)
-	  {
-	    const TransactionEntry & transaction = block.transactions[t];
-	    Crypto::Hash transactionHash = getObjectHash (transaction.tx);
-	    TransactionIndex transactionIndex = { b, t };
-	    m_transactionMap.insert (std::
-				     make_pair (transactionHash,
-						transactionIndex));
-
-	    // process inputs
-	  for (auto & i:transaction.tx.inputs)
-	      {
-		if (i.type () == typeid (KeyInput))
-		  {
-		    m_spent_keys.insert (::boost::get < KeyInput >
-					 (i).keyImage);
-		  }
-		else if (i.type () == typeid (MultisignatureInput))
-		  {
-		    auto out =::boost::get < MultisignatureInput > (i);
-		    m_multisignatureOutputs[out.amount][out.
-							outputIndex].isUsed =
-		      true;
-		  }
-	      }
-
-	    // process outputs
-	    for (uint16_t o = 0; o < transaction.tx.outputs.size (); ++o)
-	      {
-		const auto & out = transaction.tx.outputs[o];
-		if (out.target.type () == typeid (KeyOutput))
-		  {
-		    m_outputs[out.
-			      amount].push_back (std::
-						 make_pair <>
-						 (transactionIndex, o));
-		  }
-		else if (out.target.type () == typeid (MultisignatureOutput))
-		  {
-		    MultisignatureOutputUsage usage =
-		      { transactionIndex, o, false };
-		    m_multisignatureOutputs[out.amount].push_back (usage);
-		  }
-	      }
-
-//zzx interest += m_currency.calculateTotalTransactionInterest(transaction.tx, b); //block.height);
-	    interest +=
-	      m_currency.calculateTotalTransactionInterest (transaction.tx);
-	  }
-
-	pushToDepositIndex (block, interest);
+	m_store->startImport (m_store->fileSize ());
+      }
+    const uint64_t end = m_store->importEnd ();
+    if (end == 0)
+      {
+	return;
       }
 
-    std::chrono::duration < double >duration =
-      std::chrono::steady_clock::now () - timePoint;
-    logger (INFO,
-	    BRIGHT_WHITE) << "Rebuilding internal structures took: " <<
-      duration.count ();
+    logger (INFO, BRIGHT_WHITE) << "Making the index of " << end / 1000000 << " MB of blocks. It is done once and takes up to an hour.";
+    const auto started = std::chrono::steady_clock::now ();
+    const size_t PORTION = 16 * 1024 * 1024;
+    const size_t MAX_BLOCK = 256 * 1024 * 1024;
+
+    std::string buffer;
+    uint64_t bufferStart = m_store->fileEnd ();
+    uint64_t offset = bufferStart;
+    size_t portion = PORTION;
+    while (offset < end)
+      {
+	BlockEntry block;
+	size_t used = 0;
+	try
+	{
+	  block = Blocks::parse (std::string_view (buffer).substr (offset - bufferStart), &used);
+	}
+	catch (const std::exception & e)
+	{
+	  // Most likely the end of the portion has come.
+	  if (bufferStart + buffer.size () >= end || portion > MAX_BLOCK)
+	    {
+	      logger (WARNING, BRIGHT_YELLOW) << "The last " << end - offset << " bytes of the file are not a block: " << e.what ();
+	      break;
+	    }
+	  portion = bufferStart == offset && !buffer.empty () ? portion * 2 : PORTION;
+	  bufferStart = offset;
+	  buffer = m_store->readFile (offset, static_cast < size_t > (std::min < uint64_t > (portion, end - offset)));
+	  continue;
+	}
+
+	if (!importBlock (block, offset, static_cast < uint32_t > (used)))
+	  {
+	    break;
+	  }
+	offset += used;
+	m_store->commitIfTime ();
+	if (m_store->blockCount () % IMPORT_DISPLAY_STEP == 0)
+	  {
+	    logger (INFO, BLUE) << "Block " << m_store->blockCount () << ", " << offset * 100 / end << "%";
+	  }
+      }
+
+    m_store->finishImport ();
+    const std::chrono::duration < double >duration = std::chrono::steady_clock::now () - started;
+    logger (INFO, BRIGHT_WHITE) << "The index is ready: " << m_store->blockCount () << " blocks in " << static_cast < uint64_t > (duration.count ()) << " s";
   }
 
-  bool Blockchain::storeCache ()
+  bool Blockchain::importBlock (const BlockEntry & block, uint64_t offset, uint32_t bytes)
   {
-    std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-
-    logger (INFO, BRIGHT_WHITE) << "Saving blockchain...";
-    BlockCacheSerializer ser (*this, getTailId (), logger.getLogger ());
-    if (!ser.save (appendPath
-		   (m_config_folder, m_currency.blocksCacheFileName ())))
+    // A block that had been taken off by a reorganisation stays in the file. The one after it says so: its parent is earlier.
+    const Crypto::Hash & parent = block.bl.previousBlockHash;
+    if (m_store->blockCount () != 0 && parent != getTailId ())
       {
-	logger (ERROR, BRIGHT_RED) << "Failed to save blockchain cache";
-	return false;
+	const auto height = m_store->blockHeight (parent);
+	if (!height)
+	  {
+	    logger (WARNING, BRIGHT_YELLOW) << "The file goes on with a block of another chain, stopping at " << m_store->blockCount ();
+	    return false;
+	  }
+	while (m_store->blockCount () > *height + 1)
+	  {
+	    removeLastBlock ();
+	  }
       }
 
+    const uint32_t height = m_store->blockCount ();
+    const auto damaged = [height] (const char *what)
+    {
+      return std::runtime_error ("The file with blocks is damaged at block " + std::to_string (height) + ": " + what);
+    };
+    if (block.height != height || block.transactions.size () != block.bl.transactionHashes.size () + 1)
+      {
+	throw damaged ("wrong height or number of transactions");
+      }
+    for (uint16_t i = 0; i < block.transactions.size (); ++i)
+      {
+	const TransactionEntry & entry = block.transactions[i];
+	const Crypto::Hash hash = getObjectHash (entry.tx);
+	if (hash != (i == 0 ? getObjectHash (block.bl.baseTransaction) : block.bl.transactionHashes[i - 1]))
+	  {
+	    throw damaged ("a transaction is not the one named in the block");
+	  }
+	std::vector < uint32_t > indexes;
+	if (!indexTransaction (entry.tx, hash, { height, i }, indexes) || indexes != entry.m_global_output_indexes)
+	  {
+	    throw damaged ("a transaction does not fit the ones before it");
+	  }
+      }
+    m_store->adoptBlock (get_block_hash (block.bl), block.bl.timestamp, static_cast < uint32_t > (block.transactions.size ()), offset, bytes);
     return true;
   }
 
   bool Blockchain::deinit ()
   {
-    storeCache ();
-    storeBlockchainIndices ();
     assert (m_messageQueueList.empty ());
+    try
+    {
+      m_store->commit ();
+    }
+    catch (const std::exception & e)
+    {
+      logger (ERROR, BRIGHT_RED) << e.what ();
+      return false;
+    }
     return true;
-  }
-
-  bool Blockchain::resetAndSetGenesisBlock (const Block & b)
-  {
-    std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    m_blocks.clear ();
-    m_blockIndex.clear ();
-    m_transactionMap.clear ();
-
-    m_spent_keys.clear ();
-    m_alternative_chains.clear ();
-    m_outputs.clear ();
-
-    m_paymentIdIndex.clear ();
-    m_timestampIndex.clear ();
-    m_generatedTransactionsIndex.clear ();
-    m_orthanBlocksIndex.clear ();
-
-    block_verification_context bvc =
-      boost::value_initialized < block_verification_context > ();
-    addNewBlock (b, bvc);
-    return bvc.m_added_to_main_chain && !bvc.m_verification_failed;
   }
 
   Crypto::Hash Blockchain::getTailId (uint32_t & height)
@@ -780,14 +403,14 @@ bool Blockchain::checkCheckpoints(uint32_t& lastValidCheckpointHeight) {
   Crypto::Hash Blockchain::getTailId ()
   {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    return m_blocks.empty ()? NULL_HASH : m_blockIndex.getTailId ();
+    return m_blocks.empty ()? NULL_HASH : m_store->blockHash (m_store->blockCount () - 1);
   }
 
   std::vector < Crypto::Hash > Blockchain::buildSparseChain ()
   {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    assert (m_blockIndex.size () != 0);
-    return doBuildSparseChain (m_blockIndex.getTailId ());
+    assert (!m_blocks.empty ());
+    return doBuildSparseChain (getTailId ());
   }
 
   std::vector < Crypto::Hash >
@@ -801,42 +424,49 @@ bool Blockchain::checkCheckpoints(uint32_t& lastValidCheckpointHeight) {
   std::vector < Crypto::Hash >
     Blockchain::doBuildSparseChain (const Crypto::Hash & startBlockId) const
   {
-    assert (m_blockIndex.size () != 0);
+    assert (!m_store->blockCount () == 0);
+
+    // The blocks of the main chain at the distances 0, 1, 3, 7 ... from the given one, the first block at the end
+    const auto mainChain = [this] (uint32_t height, std::vector < Crypto::Hash > &chain)
+    {
+      const uint64_t count = uint64_t (height) + 1;
+      for (uint64_t i = 1; i <= count; i *= 2)
+	{
+	  chain.push_back (m_store->blockHash (static_cast < uint32_t > (count - i)));
+	}
+      const Crypto::Hash first = m_store->blockHash (0);
+      if (chain.back () != first)
+	{
+	  chain.push_back (first);
+	}
+    };
 
     std::vector < Crypto::Hash > sparseChain;
-
-    if (m_blockIndex.hasBlock (startBlockId))
+    if (const auto height = m_store->blockHeight (startBlockId))
       {
-	sparseChain = m_blockIndex.buildSparseChain (startBlockId);
-      }
-    else
-      {
-	assert (m_alternative_chains.count (startBlockId) > 0);
-
-	std::vector < Crypto::Hash > alternativeChain;
-	Crypto::Hash blockchainAncestor;
-	for (auto it = m_alternative_chains.find (startBlockId);
-	     it != m_alternative_chains.end ();
-	     it = m_alternative_chains.find (blockchainAncestor))
-	  {
-	    alternativeChain.emplace_back (it->first);
-	    blockchainAncestor = it->second.bl.previousBlockHash;
-	  }
-
-	for (size_t i = 1; i <= alternativeChain.size (); i *= 2)
-	  {
-	    sparseChain.emplace_back (alternativeChain[i - 1]);
-	  }
-
-	assert (!sparseChain.empty ());
-	assert (m_blockIndex.hasBlock (blockchainAncestor));
-	std::vector < Crypto::Hash > sparseMainChain =
-	  m_blockIndex.buildSparseChain (blockchainAncestor);
-	sparseChain.reserve (sparseChain.size () + sparseMainChain.size ());
-	std::copy (sparseMainChain.begin (), sparseMainChain.end (),
-		   std::back_inserter (sparseChain));
+	mainChain (*height, sparseChain);
+	return sparseChain;
       }
 
+    assert (m_alternative_chains.count (startBlockId) > 0);
+
+    std::vector < Crypto::Hash > alternativeChain;
+    Crypto::Hash blockchainAncestor;
+    for (auto it = m_alternative_chains.find (startBlockId);
+	 it != m_alternative_chains.end ();
+	 it = m_alternative_chains.find (blockchainAncestor))
+      {
+	alternativeChain.emplace_back (it->first);
+	blockchainAncestor = it->second.bl.previousBlockHash;
+      }
+
+    for (size_t i = 1; i <= alternativeChain.size (); i *= 2)
+      {
+	sparseChain.emplace_back (alternativeChain[i - 1]);
+      }
+
+    assert (!sparseChain.empty ());
+    mainChain (m_store->blockHeight (blockchainAncestor).value (), sparseChain);
     return sparseChain;
   }
 // --------------------------------
@@ -849,8 +479,7 @@ bool Blockchain::checkCheckpoints(uint32_t& lastValidCheckpointHeight) {
   Crypto::Hash Blockchain::getBlockIdByHeight (uint32_t height)
   {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    assert (height < m_blockIndex.size ());
-    return m_blockIndex.getBlockId (height);
+    return m_store->blockHash (height);
   }
 // --------------------------------
   Crypto::Hash Blockchain::getPrevBlockHash ()
@@ -868,11 +497,9 @@ bool Blockchain::checkCheckpoints(uint32_t& lastValidCheckpointHeight) {
   {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
 
-    uint32_t height = 0;
-
-    if (m_blockIndex.getBlockHeight (blockHash, height))
+    if (const auto height = m_store->blockHeight (blockHash))
       {
-	b = m_blocks[height].bl;
+	b = m_blocks[*height].bl;
 	return true;
       }
 
@@ -892,7 +519,12 @@ bool Blockchain::checkCheckpoints(uint32_t& lastValidCheckpointHeight) {
 				   uint32_t & blockHeight)
   {
     std::lock_guard < decltype (m_blockchain_lock) > lock (m_blockchain_lock);
-    return m_blockIndex.getBlockHeight (blockId, blockHeight);
+    const auto height = m_store->blockHeight (blockId);
+    if (height)
+      {
+	blockHeight = *height;
+      }
+    return height.has_value ();
   }
 // --------------------------------
   difficulty_type Blockchain::getDifficultyForNextBlock ()
@@ -1597,10 +1229,8 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 
     //block is not related with head of main chain
     //first of all - look in alternative chains container
-    uint32_t mainPrevHeight = 0;
-
-    const bool mainPrev =
-      m_blockIndex.getBlockHeight (b.previousBlockHash, mainPrevHeight);
+    const auto mainPrev = m_store->blockHeight (b.previousBlockHash);
+    const uint32_t mainPrevHeight = mainPrev.value_or (0);
     const auto it_prev = m_alternative_chains.find (b.previousBlockHash);
 
     if (it_prev != m_alternative_chains.end () || mainPrev)
@@ -1992,30 +1622,19 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
   }
 // --------------------------------
 
-  bool Blockchain::add_out_to_get_random_outs (std::vector < std::pair <
-					       TransactionIndex,
-					       uint16_t >> &amount_outs,
-					       COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::outs_for_amount
+  bool Blockchain::add_out_to_get_random_outs (COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::outs_for_amount
 					       & result_outs, uint64_t amount,
-					       size_t i)
+					       uint32_t index)
   {
-    std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    const Transaction & tx = transactionByIndex (amount_outs[i].first).tx;
-    if (!(tx.outputs.size () > amount_outs[i].second))
+    const auto position = m_store->output (amount, index);
+    if (!position)
       {
-	logger (ERROR,
-		BRIGHT_RED) <<
-	  "internal error: in global outs index, transaction out index=" <<
-	  amount_outs[i].
-	  second << " more than transaction outputs = " << tx.outputs.
-	  size () << ", for tx id = " << getObjectHash (tx);
 	return false;
       }
-    if (!
-	(tx.outputs[amount_outs[i].second].target.type () ==
-	 typeid (KeyOutput)))
+    const Transaction & tx = transactionByIndex (position->transaction).tx;
+    if (position->output >= tx.outputs.size () || tx.outputs[position->output].target.type () != typeid (KeyOutput))
       {
-	logger (ERROR, BRIGHT_RED) << "unknown tx out type";
+	logger (ERROR, BRIGHT_RED) << "internal error: wrong output " << amount << " #" << index << " in the index";
 	return false;
       }
 
@@ -2023,39 +1642,22 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
     if (!is_tx_spendtime_unlocked (tx.unlockTime))
       return false;
 
-    COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::out_entry & oen =
-      *result_outs.outs.insert (result_outs.outs.end (),
-				COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::out_entry
-				());
-    oen.global_amount_index = static_cast < uint32_t > (i);
-    oen.out_key =
-      boost::get < KeyOutput > (tx.outputs[amount_outs[i].second].target).key;
+    COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::out_entry oen;
+    oen.global_amount_index = index;
+    oen.out_key = boost::get < KeyOutput > (tx.outputs[position->output].target).key;
+    result_outs.outs.push_back (oen);
     return true;
   }
 
-  size_t Blockchain::find_end_of_allowed_index (const std::vector <
-						std::pair < TransactionIndex,
-						uint16_t >> &amount_outs)
+  uint32_t Blockchain::find_end_of_allowed_index (uint64_t amount) const
   {
-    std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    if (amount_outs.empty ())
+    for (uint32_t i = m_store->outputCount (amount); i > 0; --i)
       {
-	return 0;
-      }
-
-    size_t i = amount_outs.size ();
-    do
-      {
-	--i;
-	if (amount_outs[i].first.block +
-	    m_currency.minedMoneyUnlockWindow () <=
-	    getCurrentBlockchainHeight ())
+	if (m_store->output (amount, i - 1)->transaction.block + m_currency.minedMoneyUnlockWindow () <= m_store->blockCount ())
 	  {
-	    return i + 1;
+	    return i;
 	  }
       }
-    while (i != 0);
-
     return 0;
   }
 
@@ -2075,31 +1677,18 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 			    COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::outs_for_amount
 			    ());
 	result_outs.amount = amount;
-	auto it = m_outputs.find (amount);
-	if (it == m_outputs.end ())
+	if (m_store->outputCount (amount) == 0)
 	  {
 	    logger (ERROR, BRIGHT_RED) <<
 	      "COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS: not outs for amount "
 	      << amount <<
 	      ", wallet should use some real outs when it lookup for some mix, so, at least one out for this amount should exist";
-	    continue;		//actually this is strange situation, wallet should use some real outs when it lookup for some mix, so, at least one out for this amount should exist
+	    continue;
 	  }
 
-	std::vector < std::pair < TransactionIndex, uint16_t >> &amount_outs =
-	  it->second;
 	//it is not good idea to use top fresh outs, because it increases possibility of transaction canceling on split
 	//lets find upper bound of not fresh outs
-	size_t up_index_limit = find_end_of_allowed_index (amount_outs);
-	if (!(up_index_limit <= amount_outs.size ()))
-	  {
-	    logger (ERROR,
-		    BRIGHT_RED) <<
-	      "internal error: find_end_of_allowed_index returned wrong index="
-	      << up_index_limit << ", with amount_outs.size = " <<
-	      amount_outs.size ();
-	    return false;
-	  }
-
+	const size_t up_index_limit = find_end_of_allowed_index (amount);
 	if (up_index_limit > 0)
 	  {
 	    ShuffleGenerator < size_t,
@@ -2108,8 +1697,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 		 j < up_index_limit
 		 && result_outs.outs.size () < req.outs_count; ++j)
 	      {
-		add_out_to_get_random_outs (amount_outs, result_outs, amount,
-					    generator ());
+		add_out_to_get_random_outs (result_outs, amount, static_cast < uint32_t > (generator ()));
 	      }
 	  }
       }
@@ -2120,13 +1708,17 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 						 Crypto::Hash > &qblock_ids)
   {
     assert (!qblock_ids.empty ());
-    assert (qblock_ids.back () == m_blockIndex.getBlockId (0));
+    assert (qblock_ids.back () == m_store->blockHash (0));
 
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    uint32_t blockIndex;
-    // assert above guarantees that method returns true
-    m_blockIndex.findSupplement (qblock_ids, blockIndex);
-    return blockIndex;
+  for (const Crypto::Hash & id:qblock_ids)
+      {
+	if (const auto height = m_store->blockHeight (id))
+	  {
+	    return *height;
+	  }
+      }
+    return 0;
   }
 
   uint64_t Blockchain::blockDifficulty (size_t i)
@@ -2177,14 +1769,10 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
     std::stringstream ss;
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
 
-    std::vector < Crypto::Hash > blockIds =
-      m_blockIndex.getBlockIds (0, std::numeric_limits < uint32_t >::max ());
     logger (INFO, BRIGHT_WHITE) << "Current blockchain index:";
-
-    size_t height = 0;
-    for (auto i = blockIds.begin (); i != blockIds.end (); ++i, ++height)
+    for (uint32_t height = 0; height < m_store->blockCount (); ++height)
       {
-	logger (INFO, BRIGHT_WHITE) << "id\t\t" << *i << " height" << height;
+	logger (INFO, BRIGHT_WHITE) << "id\t\t" << m_store->blockHash (height) << " height" << height;
       }
 
   }
@@ -2193,19 +1781,13 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
   {
     std::stringstream ss;
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-  for (const outputs_container::value_type & v:m_outputs)
+  for (const uint64_t amount:m_store->outputAmounts ())
       {
-	const std::vector < std::pair < TransactionIndex, uint16_t >> &vals =
-	  v.second;
-	if (!vals.empty ())
+	ss << "amount: " << amount << ENDL;
+	for (uint32_t i = 0; i != m_store->outputCount (amount); i++)
 	  {
-	    ss << "amount: " << v.first << ENDL;
-	    for (size_t i = 0; i != vals.size (); i++)
-	      {
-		ss << "\t" <<
-		  getObjectHash (transactionByIndex (vals[i].first).tx) <<
-		  ": " << vals[i].second << ENDL;
-	      }
+	    const OutputPosition position = m_store->output (amount, i).value ();
+	    ss << "\t" << getObjectHash (transactionByIndex (position.transaction).tx) << ": " << position.output << ENDL;
 	  }
       }
 
@@ -2229,20 +1811,19 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
   {
 
     assert (!remoteBlockIds.empty ());
-    assert (remoteBlockIds.back () == m_blockIndex.getBlockId (0));
+    assert (remoteBlockIds.back () == m_store->blockHash (0));
 
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
     totalBlockCount = getCurrentBlockchainHeight ();
     startBlockIndex = findBlockchainSupplement (remoteBlockIds);
 
-    return m_blockIndex.getBlockIds (startBlockIndex,
-				     static_cast < uint32_t > (maxCount));
+    return m_store->blockHashes (startBlockIndex, static_cast < uint32_t > (maxCount));
   }
 
   bool Blockchain::haveBlock (const Crypto::Hash & id)
   {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    if (m_blockIndex.hasBlock (id))
+    if (m_store->blockHeight (id))
       return true;
 
     if (m_alternative_chains.count (id))
@@ -2254,7 +1835,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
   size_t Blockchain::getTotalTransactions ()
   {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    return m_transactionMap.size ();
+    return m_store->transactionCount ();
   }
 
   bool Blockchain::
@@ -2262,8 +1843,8 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 				       std::vector < uint32_t > &indexs)
   {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    auto it = m_transactionMap.find (tx_id);
-    if (it == m_transactionMap.end ())
+    const auto position = m_store->transaction (tx_id);
+    if (!position)
       {
 	logger (WARNING,
 		YELLOW) <<
@@ -2272,7 +1853,7 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 	return false;
       }
 
-    const TransactionEntry & tx = transactionByIndex (it->second);
+    const TransactionEntry & tx = transactionByIndex (*position);
     if (!(tx.m_global_output_indexes.size ()))
       {
 	logger (ERROR,
@@ -2294,21 +1875,15 @@ uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 					   MultisignatureOutput & out)
   {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    auto it = m_multisignatureOutputs.find (amount);
-    if (it == m_multisignatureOutputs.end ())
+    bool isUsed = false;
+    const auto position = gindex > std::numeric_limits < uint32_t >::max ()? std::nullopt
+      : m_store->multisignature (amount, static_cast < uint32_t > (gindex), isUsed);
+    if (!position)
       {
 	return false;
       }
 
-    if (it->second.size () <= gindex)
-      {
-	return false;
-      }
-
-    auto msigUsage = it->second[gindex];
-    auto & targetOut =
-      transactionByIndex (msigUsage.transactionIndex).tx.
-      outputs[msigUsage.outputIndex].target;
+    const auto & targetOut = transactionByIndex (position->transaction).tx.outputs[position->output].target;
     if (targetOut.type () != typeid (MultisignatureOutput))
       {
 	return false;
@@ -2911,7 +2486,7 @@ bool Blockchain::pushBlock(const Block& blockData, const Crypto::Hash& id, block
 
     Crypto::Hash blockHash = get_block_hash (blockData);
 
-    if (m_blockIndex.hasBlock (blockHash))
+    if (m_store->blockHeight (blockHash))
       {
 	logger (ERROR, BRIGHT_RED) <<
 	  "Block " << blockHash << " already exists in blockchain.";
@@ -3091,6 +2666,8 @@ bool Blockchain::pushBlock(const Block& blockData, const Crypto::Hash& id, block
 	(blockHash, cumulative_block_size, block.height))
       {
 
+	// The transactions have already been put into the index. They used to stay there, and their coins could not be spent.
+	popTransactions (block, minerTransactionHash);
 	bvc.m_verification_failed = true;
 	return false;
       }
@@ -3123,8 +2700,7 @@ bool Blockchain::pushBlock(const Block& blockData, const Crypto::Hash& id, block
 	block.cumulative_difficulty += m_blocks.back ().cumulative_difficulty;
       }
 
-    pushBlock (block);
-    pushToDepositIndex (block, interestSummary);
+    pushBlock (block, blockHash);
 
     auto block_processing_time =
       std::chrono::duration_cast < std::chrono::milliseconds >
@@ -3152,79 +2728,10 @@ bool Blockchain::pushBlock(const Block& blockData, const Crypto::Hash& id, block
     return true;
   }
 
-  uint64_t Blockchain::fullDepositAmount () const
+  void Blockchain::pushBlock (const BlockEntry & block, const Crypto::Hash & blockHash)
   {
-    std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    return m_depositIndex.fullDepositAmount ();
-  }
-
-  uint64_t Blockchain::depositAmountAtHeight (size_t height) const
-  {
-    std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    return m_depositIndex.depositAmountAtHeight (static_cast <
-						 DepositIndex::DepositHeight >
-						 (height));
-  }
-/*    
-uint64_t Blockchain::fullDepositInterest() const {
-  std::lock_guard<decltype(m_blockchain_lock)> lk(m_blockchain_lock);
-  return m_depositIndex.fullInterestAmount();
-}
-*/
-  uint64_t Blockchain::depositInterestAtHeight (size_t height) const
-  {
-    std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    return m_depositIndex.depositInterestAtHeight (static_cast <
-						   DepositIndex::DepositHeight
-						   > (height));
-  }
-
-  void Blockchain::pushToDepositIndex (const BlockEntry & block,
-				       uint64_t interest)
-  {
-    int64_t deposit = 0;
-  for (const auto & tx:block.transactions)
-      {
-      for (const auto & in:tx.tx.inputs)
-	  {
-	    if (in.type () == typeid (MultisignatureInput))
-	      {
-		auto & multisign = boost::get < MultisignatureInput > (in);
-		if (multisign.term > 0)
-		  {
-		    deposit -= multisign.amount;
-		  }
-	      }
-	  }
-      for (const auto & out:tx.tx.outputs)
-	  {
-	    if (out.target.type () == typeid (MultisignatureOutput))
-	      {
-		auto & multisign =
-		  boost::get < MultisignatureOutput > (out.target);
-		if (multisign.term > 0)
-		  {
-		    deposit += out.amount;
-		  }
-	      }
-	  }
-      }
-    m_depositIndex.pushBlock (deposit, interest);
-  }
-
-  bool Blockchain::pushBlock (BlockEntry & block)
-  {
-    Crypto::Hash blockHash = get_block_hash (block.bl);
-
-    m_blocks.push_back (block);
-    m_blockIndex.push (blockHash);
-
-    m_timestampIndex.add (block.bl.timestamp, blockHash);
-    m_generatedTransactionsIndex.add (block.bl);
-
-    assert (m_blockIndex.size () == m_blocks.size ());
-
-    return true;
+    m_blocks.push (blockHash, block.bl.timestamp, block);
+    m_store->commitIfTime ();
   }
 
   void Blockchain::popBlock (const Crypto::Hash & blockHash)
@@ -3243,116 +2750,81 @@ uint64_t Blockchain::fullDepositInterest() const {
 	transactions[i] = m_blocks.back ().transactions[1 + i].tx;
       }
 
-    uint32_t height = m_blocks.size ();	//height of popped block should be same as number of blocks
     //zzx saveTransactions(transactions, height);
     saveTransactions (transactions);
-
-    popTransactions (m_blocks.back (),
-		     getObjectHash (m_blocks.back ().bl.baseTransaction));
-
-    m_timestampIndex.remove (m_blocks.back ().bl.timestamp, blockHash);
-    m_generatedTransactionsIndex.remove (m_blocks.back ().bl);
-
-    m_depositIndex.popBlock ();
-    m_blocks.pop_back ();
-    m_blockIndex.pop ();
-
-    assert (m_blockIndex.size () == m_blocks.size ());
-
-//  m_upgradeDetectorV2.blockPopped();
-//  m_upgradeDetectorV3.blockPopped();
-//  m_upgradeDetectorV4.blockPopped();
+    removeLastBlock ();
   }
 
   bool Blockchain::pushTransaction (BlockEntry & block,
 				    const Crypto::Hash & transactionHash,
 				    TransactionIndex transactionIndex)
   {
-    auto result =
-      m_transactionMap.insert (std::
-			       make_pair (transactionHash, transactionIndex));
-    if (!result.second)
+    TransactionEntry & transaction = block.transactions[transactionIndex.transaction];
+    return indexTransaction (transaction.tx, transactionHash, transactionIndex, transaction.m_global_output_indexes);
+  }
+
+  bool Blockchain::indexTransaction (const Transaction & transaction, const Crypto::Hash & transactionHash,
+				     TransactionIndex transactionIndex, std::vector < uint32_t > &outputIndexes)
+  {
+    if (!m_store->addTransaction (transactionHash, transactionIndex))
       {
-	logger (ERROR, BRIGHT_RED) <<
-	  "Duplicate transaction was pushed to blockchain.";
+	logger (ERROR, BRIGHT_RED) << "Duplicate transaction was pushed to blockchain.";
 	return false;
       }
 
-    TransactionEntry & transaction =
-      block.transactions[transactionIndex.transaction];
-
-    if (!checkMultisignatureInputsDiff (transaction.tx))
+    if (!checkMultisignatureInputsDiff (transaction))
       {
-	logger (ERROR, BRIGHT_RED) <<
-	  "Double spending transaction was pushed to blockchain.";
-	m_transactionMap.erase (transactionHash);
+	logger (ERROR, BRIGHT_RED) << "Double spending transaction was pushed to blockchain.";
+	m_store->removeTransaction (transactionHash);
 	return false;
       }
 
-    for (size_t i = 0; i < transaction.tx.inputs.size (); ++i)
+    for (size_t i = 0; i < transaction.inputs.size (); ++i)
       {
-	if (transaction.tx.inputs[i].type () == typeid (KeyInput))
+	if (transaction.inputs[i].type () == typeid (KeyInput)
+	    && !m_store->addSpent (::boost::get < KeyInput > (transaction.inputs[i]).keyImage))
 	  {
-	    auto result =
-	      m_spent_keys.insert (::boost::get < KeyInput >
-				   (transaction.tx.inputs[i]).keyImage);
-	    if (!result.second)
+	    logger (ERROR, BRIGHT_RED) << "Double spending transaction was pushed to blockchain.";
+	    while (i-- > 0)
 	      {
-		logger (ERROR, BRIGHT_RED) <<
-		  "Double spending transaction was pushed to blockchain.";
-		for (size_t j = 0; j < i; ++j)
+		if (transaction.inputs[i].type () == typeid (KeyInput))
 		  {
-		    m_spent_keys.erase (::boost::get < KeyInput >
-					(transaction.tx.
-					 inputs[i - 1 - j]).keyImage);
+		    m_store->removeSpent (::boost::get < KeyInput > (transaction.inputs[i]).keyImage);
 		  }
-
-		m_transactionMap.erase (transactionHash);
-		return false;
 	      }
+	    m_store->removeTransaction (transactionHash);
+	    return false;
 	  }
       }
 
-  for (const auto & inv:transaction.tx.inputs)
+  for (const auto & input:transaction.inputs)
       {
-	if (inv.type () == typeid (MultisignatureInput))
+	if (input.type () == typeid (MultisignatureInput))
 	  {
-	    const MultisignatureInput & in =::boost::get <
-	      MultisignatureInput > (inv);
-	    auto & amountOutputs = m_multisignatureOutputs[in.amount];
-	    amountOutputs[in.outputIndex].isUsed = true;
+	    const MultisignatureInput & in =::boost::get < MultisignatureInput > (input);
+	    m_store->useMultisignature (in.amount, in.outputIndex, true);
 	  }
       }
 
-    transaction.m_global_output_indexes.resize (transaction.tx.
-						outputs.size ());
-    for (uint16_t output = 0; output < transaction.tx.outputs.size ();
-	 ++output)
+    outputIndexes.assign (transaction.outputs.size (), 0);
+    for (uint16_t i = 0; i < transaction.outputs.size (); ++i)
       {
-	if (transaction.tx.outputs[output].target.type () ==
-	    typeid (KeyOutput))
+	const TransactionOutput & output = transaction.outputs[i];
+	if (output.target.type () == typeid (KeyOutput))
 	  {
-	    auto & amountOutputs =
-	      m_outputs[transaction.tx.outputs[output].amount];
-	    transaction.m_global_output_indexes[output] =
-	      static_cast < uint32_t > (amountOutputs.size ());
-	    amountOutputs.push_back (std::
-				     make_pair <> (transactionIndex, output));
+	    outputIndexes[i] = m_store->pushOutput (output.amount, { transactionIndex, i });
 	  }
-	else if (transaction.tx.outputs[output].target.type () ==
-		 typeid (MultisignatureOutput))
+	else if (output.target.type () == typeid (MultisignatureOutput))
 	  {
-	    auto & amountOutputs =
-	      m_multisignatureOutputs[transaction.tx.outputs[output].amount];
-	    transaction.m_global_output_indexes[output] =
-	      static_cast < uint32_t > (amountOutputs.size ());
-	    MultisignatureOutputUsage outputUsage =
-	      { transactionIndex, output, false };
-	    amountOutputs.push_back (outputUsage);
+	    outputIndexes[i] = m_store->pushMultisignature (output.amount, { transactionIndex, i });
 	  }
       }
 
-    m_paymentIdIndex.add (transaction.tx);
+    Crypto::Hash paymentId;
+    if (BlockchainExplorerDataBuilder::getPaymentId (transaction, paymentId))
+      {
+	m_store->addPaymentId (paymentId, transactionHash);
+      }
 
     return true;
   }
@@ -3360,138 +2832,72 @@ uint64_t Blockchain::fullDepositInterest() const {
   void Blockchain::popTransaction (const Transaction & transaction,
 				   const Crypto::Hash & transactionHash)
   {
-    TransactionIndex transactionIndex = m_transactionMap.at (transactionHash);
-    for (size_t outputIndex = 0; outputIndex < transaction.outputs.size ();
-	 ++outputIndex)
+    const auto broken = [this] (const char *what)
+    {
+      logger (ERROR, BRIGHT_RED) << "Blockchain consistency broken - " << what;
+    };
+
+    const auto position = m_store->transaction (transactionHash);
+    if (!position)
       {
-	const TransactionOutput & output =
-	  transaction.outputs[transaction.outputs.size () - 1 - outputIndex];
+	broken ("cannot find transaction by hash.");
+	return;
+      }
+
+    for (size_t i = transaction.outputs.size (); i-- > 0;)
+      {
+	const TransactionOutput & output = transaction.outputs[i];
+	const OutputPosition expected { *position, static_cast < uint16_t > (i) };
 	if (output.target.type () == typeid (KeyOutput))
 	  {
-	    auto amountOutputs = m_outputs.find (output.amount);
-	    if (amountOutputs == m_outputs.end ())
+	    const uint32_t count = m_store->outputCount (output.amount);
+	    if (count == 0 || m_store->output (output.amount, count - 1) != expected)
 	      {
-		logger (ERROR, BRIGHT_RED) <<
-		  "Blockchain consistency broken - cannot find specific amount in outputs map.";
+		broken ("the last output of the amount is of another transaction.");
 		continue;
 	      }
-
-	    if (amountOutputs->second.empty ())
-	      {
-		logger (ERROR, BRIGHT_RED) <<
-		  "Blockchain consistency broken - output array for specific amount is empty.";
-		continue;
-	      }
-
-	    if (amountOutputs->second.back ().first.block !=
-		transactionIndex.block
-		|| amountOutputs->second.back ().first.transaction !=
-		transactionIndex.transaction)
-	      {
-		logger (ERROR, BRIGHT_RED) <<
-		  "Blockchain consistency broken - invalid transaction index.";
-		continue;
-	      }
-
-	    if (amountOutputs->second.back ().second !=
-		transaction.outputs.size () - 1 - outputIndex)
-	      {
-		logger (ERROR, BRIGHT_RED) <<
-		  "Blockchain consistency broken - invalid output index.";
-		continue;
-	      }
-
-	    amountOutputs->second.pop_back ();
-	    if (amountOutputs->second.empty ())
-	      {
-		m_outputs.erase (amountOutputs);
-	      }
+	    m_store->popOutput (output.amount);
 	  }
 	else if (output.target.type () == typeid (MultisignatureOutput))
 	  {
-	    auto amountOutputs = m_multisignatureOutputs.find (output.amount);
-	    if (amountOutputs == m_multisignatureOutputs.end ())
+	    const uint32_t count = m_store->multisignatureCount (output.amount);
+	    bool isUsed = false;
+	    if (count == 0 || m_store->multisignature (output.amount, count - 1, isUsed) != expected)
 	      {
-		logger (ERROR, BRIGHT_RED) <<
-		  "Blockchain consistency broken - cannot find specific amount in outputs map.";
+		broken ("the last multisignature output of the amount is of another transaction.");
 		continue;
 	      }
-
-	    if (amountOutputs->second.empty ())
+	    if (isUsed)
 	      {
-		logger (ERROR, BRIGHT_RED) <<
-		  "Blockchain consistency broken - output array for specific amount is empty.";
+		broken ("attempting to remove used output.");
 		continue;
 	      }
-
-	    if (amountOutputs->second.back ().isUsed)
-	      {
-		logger (ERROR, BRIGHT_RED) <<
-		  "Blockchain consistency broken - attempting to remove used output.";
-		continue;
-	      }
-
-	    if (amountOutputs->second.back ().transactionIndex.block !=
-		transactionIndex.block
-		|| amountOutputs->second.back ().
-		transactionIndex.transaction != transactionIndex.transaction)
-	      {
-		logger (ERROR, BRIGHT_RED) <<
-		  "Blockchain consistency broken - invalid transaction index.";
-		continue;
-	      }
-
-	    if (amountOutputs->second.back ().outputIndex !=
-		transaction.outputs.size () - 1 - outputIndex)
-	      {
-		logger (ERROR, BRIGHT_RED) <<
-		  "Blockchain consistency broken - invalid output index.";
-		continue;
-	      }
-
-	    amountOutputs->second.pop_back ();
-	    if (amountOutputs->second.empty ())
-	      {
-		m_multisignatureOutputs.erase (amountOutputs);
-	      }
+	    m_store->popMultisignature (output.amount);
 	  }
       }
 
-  for (auto & input:transaction.inputs)
+  for (const auto & input:transaction.inputs)
       {
 	if (input.type () == typeid (KeyInput))
 	  {
-	    size_t count =
-	      m_spent_keys.erase (::boost::get < KeyInput > (input).keyImage);
-	    if (count != 1)
+	    if (!m_store->removeSpent (::boost::get < KeyInput > (input).keyImage))
 	      {
-		logger (ERROR, BRIGHT_RED) <<
-		  "Blockchain consistency broken - cannot find spent key.";
+		broken ("cannot find spent key.");
 	      }
 	  }
 	else if (input.type () == typeid (MultisignatureInput))
 	  {
-	    const MultisignatureInput & in =::boost::get <
-	      MultisignatureInput > (input);
-	    auto & amountOutputs = m_multisignatureOutputs[in.amount];
-	    if (!amountOutputs[in.outputIndex].isUsed)
-	      {
-		logger (ERROR, BRIGHT_RED) <<
-		  "Blockchain consistency broken - multisignature output not marked as used.";
-	      }
-
-	    amountOutputs[in.outputIndex].isUsed = false;
+	    const MultisignatureInput & in =::boost::get < MultisignatureInput > (input);
+	    m_store->useMultisignature (in.amount, in.outputIndex, false);
 	  }
       }
 
-    m_paymentIdIndex.remove (transaction);
-
-    size_t count = m_transactionMap.erase (transactionHash);
-    if (count != 1)
+    Crypto::Hash paymentId;
+    if (BlockchainExplorerDataBuilder::getPaymentId (transaction, paymentId))
       {
-	logger (ERROR, BRIGHT_RED) <<
-	  "Blockchain consistency broken - cannot find transaction by hash.";
+	m_store->removePaymentId (paymentId, transactionHash);
       }
+    m_store->removeTransaction (transactionHash);
   }
 
   void Blockchain::popTransactions (const BlockEntry & block,
@@ -3516,27 +2922,16 @@ uint64_t Blockchain::fullDepositInterest() const {
 				  &transactionSignatures)
   {
     assert (input.signatureCount == transactionSignatures.size ());
-    MultisignatureOutputsContainer::const_iterator amountOutputs =
-      m_multisignatureOutputs.find (input.amount);
-    if (amountOutputs == m_multisignatureOutputs.end ())
+    bool isUsed = false;
+    const auto position = m_store->multisignature (input.amount, input.outputIndex, isUsed);
+    if (!position)
       {
 	logger (DEBUGGING) <<
 	  "Transaction << " << transactionHash <<
-	  " contains multisignature input with invalid amount.";
+	  " contains multisignature input with invalid amount or outputIndex.";
 	return false;
       }
-
-    if (input.outputIndex >= amountOutputs->second.size ())
-      {
-	logger (DEBUGGING) <<
-	  "Transaction << " << transactionHash <<
-	  " contains multisignature input with invalid outputIndex.";
-	return false;
-      }
-
-    const MultisignatureOutputUsage & outputIndex =
-      amountOutputs->second[input.outputIndex];
-    if (outputIndex.isUsed)
+    if (isUsed)
       {
 	logger (DEBUGGING) <<
 	  "Transaction << " << transactionHash <<
@@ -3544,9 +2939,7 @@ uint64_t Blockchain::fullDepositInterest() const {
 	return false;
       }
 
-    const Transaction & outputTransaction =
-      m_blocks[outputIndex.transactionIndex.block].
-      transactions[outputIndex.transactionIndex.transaction].tx;
+    const Transaction & outputTransaction = transactionByIndex (position->transaction).tx;
     if (!is_tx_spendtime_unlocked (outputTransaction.unlockTime))
       {
 	logger (DEBUGGING) <<
@@ -3555,12 +2948,12 @@ uint64_t Blockchain::fullDepositInterest() const {
 	return false;
       }
 
-    assert (outputTransaction.outputs[outputIndex.outputIndex].amount ==
+    assert (outputTransaction.outputs[position->output].amount ==
 	    input.amount);
-    assert (outputTransaction.outputs[outputIndex.outputIndex].
+    assert (outputTransaction.outputs[position->output].
 	    target.type () == typeid (MultisignatureOutput));
     const MultisignatureOutput & output =::boost::get < MultisignatureOutput >
-      (outputTransaction.outputs[outputIndex.outputIndex].target);
+      (outputTransaction.outputs[position->output].target);
     if (input.signatureCount != output.requiredSignatureCount)
       {
 	logger (DEBUGGING) <<
@@ -3577,7 +2970,7 @@ uint64_t Blockchain::fullDepositInterest() const {
       }
 
     if (output.term != 0
-	&& outputIndex.transactionIndex.block + output.term >
+	&& position->transaction.block + output.term >
 	getCurrentBlockchainHeight ())
       {
 	logger (DEBUGGING) << "Transaction << " << transactionHash <<
@@ -3613,15 +3006,29 @@ uint64_t Blockchain::fullDepositInterest() const {
 
   bool Blockchain::rollbackBlockchainTo (uint32_t height)
   {
-    logger (INFO) << "Rolling back blockchain to " << height;
+    std::lock_guard < decltype (m_tx_pool) > poolLock (m_tx_pool);
+    std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
+    if (height + 1 >= m_blocks.size ())
+      {
+	return false;
+      }
+
+    logger (INFO, BRIGHT_WHITE) << "Rolling back blockchain from " << m_blocks.size () - 1 << " to " << height;
+    // They hang on the blocks that are about to disappear.
+    m_alternative_chains.clear ();
+    m_orthanBlocksIndex.clear ();
     while (height + 1 < m_blocks.size ())
       {
 	removeLastBlock ();
+	m_store->commitIfTime ();
       }
-    logger (INFO) << "Rollback complete. Synchronization will resume.";
+    m_store->commit ();
+    update_next_comulative_size_limit ();
+    logger (INFO, BRIGHT_WHITE) << "Rollback complete. Synchronization will resume.";
     return true;
   }
 
+  // The transactions of the block are forgotten. See popBlock() if they are still needed.
   bool Blockchain::removeLastBlock ()
   {
     if (m_blocks.empty ())
@@ -3631,22 +3038,12 @@ uint64_t Blockchain::fullDepositInterest() const {
 	return false;
       }
 
-    logger (DEBUGGING) << "Removing last block with height " <<
-      m_blocks.back ().height;
-    popTransactions (m_blocks.back (),
-		     getObjectHash (m_blocks.back ().bl.baseTransaction));
-
-    Crypto::Hash blockHash = getBlockIdByHeight (m_blocks.back ().height);
-    m_timestampIndex.remove (m_blocks.back ().bl.timestamp, blockHash);
-    m_generatedTransactionsIndex.remove (m_blocks.back ().bl);
-
-    m_blocks.pop_back ();
-    m_blockIndex.pop ();
-
-    assert (m_blockIndex.size () == m_blocks.size ());
+    const BlockEntry & block = m_blocks.back ();
+    const uint64_t timestamp = block.bl.timestamp;
+    popTransactions (block, getObjectHash (block.bl.baseTransaction));
+    m_blocks.pop (timestamp);
     return true;
   }
-
 
   bool Blockchain::getLowerBound (uint64_t timestamp, uint64_t startOffset,
 				  uint32_t & height)
@@ -3655,21 +3052,28 @@ uint64_t Blockchain::fullDepositInterest() const {
 
     assert (startOffset < m_blocks.size ());
 
-    auto bound =
-      std::lower_bound (m_blocks.begin () + startOffset, m_blocks.end (),
-			timestamp - m_currency.blockFutureTimeLimit (),
-			[](const BlockEntry & b,
-			   uint64_t timestamp) { return b.bl.timestamp <
-			timestamp;}
-    );
-
-    if (bound == m_blocks.end ())
+    // The times of the blocks do not go strictly up, but the wallet asks with a reserve.
+    const uint64_t wanted = timestamp - m_currency.blockFutureTimeLimit ();
+    uint64_t from = startOffset;
+    uint64_t to = m_blocks.size ();
+    while (from < to)
+      {
+	const uint64_t middle = from + (to - from) / 2;
+	if (m_blocks[middle].bl.timestamp < wanted)
+	  {
+	    from = middle + 1;
+	  }
+	else
+	  {
+	    to = middle;
+	  }
+      }
+    if (from == m_blocks.size ())
       {
 	return false;
       }
 
-    height =
-      static_cast < uint32_t > (std::distance (m_blocks.begin (), bound));
+    height = static_cast < uint32_t > (from);
     return true;
   }
 
@@ -3677,7 +3081,7 @@ uint64_t Blockchain::fullDepositInterest() const {
 							uint32_t maxCount)
   {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    return m_blockIndex.getBlockIds (startHeight, maxCount);
+    return m_store->blockHashes (startHeight, maxCount);
   }
 
   bool Blockchain::getBlockContainingTransaction (const Crypto::Hash & txId,
@@ -3685,17 +3089,14 @@ uint64_t Blockchain::fullDepositInterest() const {
 						  uint32_t & blockHeight)
   {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    auto it = m_transactionMap.find (txId);
-    if (it == m_transactionMap.end ())
+    const auto position = m_store->transaction (txId);
+    if (!position)
       {
 	return false;
       }
-    else
-      {
-	blockHeight = m_blocks[it->second.block].height;
-	blockId = getBlockIdByHeight (blockHeight);
-	return true;
-      }
+    blockHeight = position->block;
+    blockId = m_store->blockHash (blockHeight);
+    return true;
   }
 
   bool Blockchain::getAlreadyGeneratedCoins (const Crypto::Hash & hash,
@@ -3704,10 +3105,9 @@ uint64_t Blockchain::fullDepositInterest() const {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
 
     // try to find block in main chain
-    uint32_t height = 0;
-    if (m_blockIndex.getBlockHeight (hash, height))
+    if (const auto height = m_store->blockHeight (hash))
       {
-	generatedCoins = m_blocks[height].already_generated_coins;
+	generatedCoins = m_blocks[*height].already_generated_coins;
 	return true;
       }
 
@@ -3729,10 +3129,9 @@ uint64_t Blockchain::fullDepositInterest() const {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
 
     // try to find block in main chain
-    uint32_t height = 0;
-    if (m_blockIndex.getBlockHeight (hash, height))
+    if (const auto height = m_store->blockHeight (hash))
       {
-	size = m_blocks[height].block_cumulative_size;
+	size = m_blocks[*height].block_cumulative_size;
 	return true;
       }
 
@@ -3755,101 +3154,16 @@ uint64_t Blockchain::fullDepositInterest() const {
 					       size_t > &outputReference)
   {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    MultisignatureOutputsContainer::const_iterator amountIter =
-      m_multisignatureOutputs.find (txInMultisig.amount);
-    if (amountIter == m_multisignatureOutputs.end ())
+    bool isUsed = false;
+    const auto position = m_store->multisignature (txInMultisig.amount, txInMultisig.outputIndex, isUsed);
+    if (!position)
       {
 	logger (DEBUGGING) <<
-	  "Transaction contains multisignature input with invalid amount.";
+	  "Transaction contains multisignature input with invalid amount or outputIndex.";
 	return false;
       }
-    if (amountIter->second.size () <= txInMultisig.outputIndex)
-      {
-	logger (DEBUGGING) <<
-	  "Transaction contains multisignature input with invalid outputIndex.";
-	return false;
-      }
-    const MultisignatureOutputUsage & outputIndex =
-      amountIter->second[txInMultisig.outputIndex];
-    const Transaction & outputTransaction =
-      m_blocks[outputIndex.transactionIndex.block].
-      transactions[outputIndex.transactionIndex.transaction].tx;
-    outputReference.first = getObjectHash (outputTransaction);
-    outputReference.second = outputIndex.outputIndex;
-    return true;
-  }
-
-  bool Blockchain::storeBlockchainIndices ()
-  {
-    std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-
-    logger (INFO, BRIGHT_WHITE) << "Saving blockchain indices...";
-    BlockchainIndicesSerializer ser (*this, getTailId (),
-				     logger.getLogger ());
-
-    if (!storeToBinaryFile
-	(ser,
-	 appendPath (m_config_folder,
-		     m_currency.blockchinIndicesFileName ())))
-      {
-	logger (ERROR, BRIGHT_RED) << "Failed to save blockchain indices";
-	return false;
-      }
-
-    return true;
-  }
-
-  bool Blockchain::loadBlockchainIndices ()
-  {
-    std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-
-    logger (INFO,
-	    BRIGHT_WHITE) <<
-      "Loading blockchain indices for BlockchainExplorer...";
-    BlockchainIndicesSerializer loader (*this,
-					get_block_hash (m_blocks.back ().bl),
-					logger.getLogger ());
-
-    loadFromBinaryFile (loader,
-			appendPath (m_config_folder,
-				    m_currency.blockchinIndicesFileName ()));
-
-    if (!loader.loaded ())
-      {
-	logger (WARNING,
-		BRIGHT_YELLOW) <<
-	  "No indices for BlockchainExplorer found, rebuilding...";
-	std::chrono::steady_clock::time_point timePoint =
-	  std::chrono::steady_clock::now ();
-
-	m_paymentIdIndex.clear ();
-	m_timestampIndex.clear ();
-	m_generatedTransactionsIndex.clear ();
-
-	for (uint32_t b = 0; b < m_blocks.size (); ++b)
-	  {
-	    if (b % REBUILD_CACHE_DISPLAY_STEP == 0)
-	      {
-		logger (INFO,
-			BLUE) << "# " << b << " of " << m_blocks.size ();
-	      }
-	    const BlockEntry & block = m_blocks[b];
-	    m_timestampIndex.add (block.bl.timestamp,
-				  get_block_hash (block.bl));
-	    m_generatedTransactionsIndex.add (block.bl);
-	    for (uint16_t t = 0; t < block.transactions.size (); ++t)
-	      {
-		const TransactionEntry & transaction = block.transactions[t];
-		m_paymentIdIndex.add (transaction.tx);
-	      }
-	  }
-
-	std::chrono::duration < double >duration =
-	  std::chrono::steady_clock::now () - timePoint;
-	logger (INFO,
-		BRIGHT_WHITE) << "Rebuilding blockchain indices took: " <<
-	  duration.count ();
-      }
+    outputReference.first = getObjectHash (transactionByIndex (position->transaction).tx);
+    outputReference.second = position->output;
     return true;
   }
 
@@ -3858,7 +3172,9 @@ uint64_t Blockchain::fullDepositInterest() const {
 						   generatedTransactions)
   {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    return m_generatedTransactionsIndex.find (height, generatedTransactions);
+    const auto count = m_store->transactionCountAt (height);
+    generatedTransactions = count.value_or (0);
+    return count.has_value ();
   }
 
   bool Blockchain::getOrphanBlockIdsByHeight (uint32_t height,
@@ -3878,9 +3194,8 @@ uint64_t Blockchain::fullDepositInterest() const {
 					   blocksNumberWithinTimestamps)
   {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    return m_timestampIndex.find (timestampBegin, timestampEnd,
-				  blocksNumberLimit, hashes,
-				  blocksNumberWithinTimestamps);
+    blocksNumberWithinTimestamps = m_store->blocksByTime (timestampBegin, timestampEnd, blocksNumberLimit, hashes);
+    return blocksNumberWithinTimestamps > 0 && blocksNumberLimit > 0;
   }
 
   bool Blockchain::
@@ -3889,7 +3204,9 @@ uint64_t Blockchain::fullDepositInterest() const {
 				  &transactionHashes)
   {
     std::lock_guard < decltype (m_blockchain_lock) > lk (m_blockchain_lock);
-    return m_paymentIdIndex.find (paymentId, transactionHashes);
+    const auto found = m_store->transactionsByPaymentId (paymentId);
+    transactionHashes.insert (transactionHashes.end (), found.begin (), found.end ());
+    return !found.empty ();
   }
 
 //zzx bool Blockchain::loadTransactions(const Block& block, std::vector<Transaction>& transactions, uint32_t height) {
@@ -3966,7 +3283,7 @@ uint64_t Blockchain::fullDepositInterest() const {
 
   bool Blockchain::isBlockInMainChain (const Crypto::Hash & blockId)
   {
-    return m_blockIndex.hasBlock (blockId);
+    return m_store->blockHeight (blockId).has_value ();
   }
 
   bool Blockchain::isInCheckpointZone (const uint32_t height)

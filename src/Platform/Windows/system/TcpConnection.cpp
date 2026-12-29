@@ -26,7 +26,7 @@
 #include "ErrorMessage.h"
 
 #include <system/InterruptedException.h>
-#include <system/Ipv4Address.h>
+#include <system/NativeAddress.h>
 
 namespace System
 {
@@ -256,9 +256,9 @@ namespace System
         return transferred;
     }
 
-    std::pair<Ipv4Address, uint16_t> TcpConnection::getPeerAddressAndPort() const
+    std::pair<IpAddress, uint16_t> TcpConnection::getPeerAddressAndPort() const
     {
-        sockaddr_in address;
+        sockaddr_storage address;
         int size = sizeof(address);
         if (getpeername(connection, reinterpret_cast<sockaddr *>(&address), &size) != 0)
         {
@@ -266,8 +266,7 @@ namespace System
                 "TcpConnection::getPeerAddress, getpeername failed, " + errorMessage(WSAGetLastError()));
         }
 
-        assert(size == sizeof(sockaddr_in));
-        return std::make_pair(Ipv4Address(htonl(address.sin_addr.S_un.S_addr)), htons(address.sin_port));
+        return fromNative(address);
     }
 
     TcpConnection::TcpConnection(Dispatcher &dispatcher, size_t connection):

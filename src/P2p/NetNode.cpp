@@ -1,61 +1,82 @@
-// Copyright (c) 2011-2016 The Cryptonote developers
-// Copyright (c) 2014-2017 XDN-project developers
-////////////////////////////////////////////////////////////////////////////
-
 #include "NetNode.h"
 
 #include <algorithm>
 #include <fstream>
-
-#include <boost/foreach.hpp>
-#include <boost/uuid/random_generator.hpp>
-#include <boost/uuid/uuid_io.hpp>
-#include <boost/utility/value_init.hpp>
+#include <sstream>
 
 #include <miniupnpc/miniupnpc.h>
 #include <miniupnpc/upnpcommands.h>
 
-#include <System/Context.h>
-#include <System/ContextGroupTimeout.h>
-#include <System/EventLock.h>
 #include <System/InterruptedException.h>
-#include <System/Ipv4Address.h>
-#include <System/Ipv4Resolver.h>
-#include <System/TcpListener.h>
+#include <System/Resolver.h>
 #include <System/TcpConnector.h>
- 
-#include "version.h"
-#include "Common/StdInputStream.h"
-#include "Common/StdOutputStream.h"
-#include "Common/Util.h"
-#include "crypto/crypto.h"
-
-#include "ConnectionContext.h"
-#include "LevinProtocol.h"
-#include "P2pProtocolDefinitions.h"
-
-#include "Serialization/BinaryInputStreamSerializer.h"
-#include "Serialization/BinaryOutputStreamSerializer.h"
-#include "Serialization/SerializationOverloads.h"
 
 #include "Common/ConsoleTools.h"
+#include "Common/StdInputStream.h"
+#include "Common/StdOutputStream.h"
+#include "Common/StringTools.h"
+#include "Common/Util.h"
+#include "CryptoNoteProtocol/CryptoNoteProtocolDefinitions.h"
+#include "Serialization/BinaryInputStreamSerializer.h"
+#include "Serialization/BinaryOutputStreamSerializer.h"
+#include "crypto/crypto.h"
 #include "zrainbow.h"
-////////////////////////////////////////////////////////////////////////////
 
 using namespace Common;
 using namespace Logging;
-using namespace CryptoNote;
+using namespace std::chrono_literals;
+
+namespace CryptoNote {
 
 namespace {
 
-size_t get_random_index_with_fixed_probability(size_t max_index) {
-  //divide by zero workaround
-  if (!max_index)
-    return 0;
-  size_t x = Crypto::rand<size_t>() % (max_index + 1);
-  return (x*x*x) / (max_index*max_index); //parabola \/
+constexpr size_t PEERS_TO_TELL = 250;
+
+size_t messageLimit(uint32_t command, bool introduced) {
+  if (!introduced) {
+    return 256 * 1024;
+  }
+  switch (command) {
+  case NOTIFY_RESPONSE_GET_OBJECTS::ID:  // up to BLOCKS_SYNCHRONIZING_DEFAULT_COUNT whole blocks
+  case NOTIFY_NEW_BLOCK::ID:
+  case NOTIFY_NEW_TRANSACTIONS::ID:      // old nodes send their whole pool at once
+    return 100 * 1000 * 1000;
+  default:
+    return 4 * 1024 * 1024;
+  }
 }
-// --------------------------------
+
+// Closer to the beginning more often: the freshest nodes are there.
+size_t random_index(size_t max_index) {
+  if (max_index == 0) {
+    return 0;
+  }
+  const size_t x = Crypto::rand<size_t>() % (max_index + 1);
+  return x * x * x / (max_index * max_index);
+}
+
+std::string print_peerlist_to_string(const std::vector<PeerlistEntry>& peers) {
+  const uint64_t now = static_cast<uint64_t>(time(nullptr));
+  std::stringstream ss;
+  for (const PeerlistEntry& peer : peers) {
+    ss << std::hex << peer.id << std::dec << '\t' << peer.adr << " \tseen: "
+       << (peer.last_seen == 0 ? std::string("never") : Common::timeIntervalToString(now - std::min(now, peer.last_seen))) << std::endl;
+  }
+  return ss.str();
+}
+
+template <typename Command, typename Handler>
+int invokeAdaptor(const BinaryArray& in, BinaryArray& out, Handler handler) {
+  typename Command::request request{};
+  if (!LevinProtocol::decode(in, request)) {
+    throw ProtocolViolation("message " + std::to_string(static_cast<int>(Command::ID)) + " cannot be read");
+  }
+  typename Command::response response{};
+  const int result = handler(request, response);
+  out = LevinProtocol::encode(response);
+  return result;
+}
+
 void addPortMapping(Logging::LoggerRef& logger, uint32_t port) {
 	// Add UPnP port mapping
 	logger(INFO) 
@@ -102,1656 +123,945 @@ void addPortMapping(Logging::LoggerRef& logger, uint32_t port) {
 			<< "No IGD was found.";
 	}
 }
+}  // namespace
+
 // --------------------------------
-bool parse_peer_from_string(NetworkAddress& pe, const std::string& node_addr) {
-	return Common::parseIpAddressAndPort(pe.ip, pe.port, node_addr);
-}
+// P2pConnectionContext
 // --------------------------------
+P2pConnectionContext::P2pConnectionContext(System::Dispatcher& dispatcher, Logging::ILogger& log, System::TcpConnection&& conn) :
+  connection(std::move(conn)),
+  logger(log, "node_server"),
+  queueEvent(dispatcher) {
 }
 
-
-namespace CryptoNote
-{
-  namespace
-  {
-    const command_line::arg_descriptor<std::string> arg_p2p_bind_ip        = {"p2p-bind-ip", "Interface for p2p network protocol", "0.0.0.0"};
-    const command_line::arg_descriptor<std::string> arg_p2p_bind_port      = {"p2p-bind-port", "Port for p2p network protocol", std::to_string(CryptoNote::P2P_DEFAULT_PORT)};
-    const command_line::arg_descriptor<uint32_t>    arg_p2p_external_port  = {"p2p-external-port", "External port for p2p network protocol (if port forwarding used with NAT)", 0};
-    const command_line::arg_descriptor<bool>        arg_p2p_allow_local_ip = {"allow-local-ip", "Allow local ip add to peer list, mostly in debug purposes"};
-    const command_line::arg_descriptor<std::vector<std::string> > arg_p2p_add_peer   = {"add-peer", "Manually add peer to local peerlist"};
-    const command_line::arg_descriptor<std::vector<std::string> > arg_p2p_add_priority_node   = {"add-priority-node", "Specify list of peers to connect to and attempt to keep the connection open"};
-    const command_line::arg_descriptor<std::vector<std::string> > arg_p2p_add_exclusive_node   = {"add-exclusive-node", "Specify list of peers to connect to only."
-                                                                                                  " If this option is given the options add-priority-node and seed-node are ignored"};
-    const command_line::arg_descriptor<std::vector<std::string> > arg_p2p_seed_node   = {"seed-node", "Connect to a node to retrieve peer addresses, and disconnect"};
-    const command_line::arg_descriptor<bool> arg_p2p_hide_my_port   =    {"hide-my-port", "Do not announce yourself as peerlist candidate", false, true};
-
-	std::string print_peerlist_to_string(const std::list<PeerlistEntry>& pl) {
-		
-		time_t now_time = 0;
-		time(&now_time);
-		std::stringstream ss;
-		
-		ss << std::setfill('0') << std::setw(8) << std::hex << std::noshowbase;
-		for (const auto& pe : pl) {
-			ss 
-				<< pe.id 
-				<< "\t" 
-				<< pe.adr 
-				<< " \tseen: " 
-				<< Common::timeIntervalToString(now_time - pe.last_seen) 
-				<< std::endl;
-		}
-		return ss.str();
-	}
+bool P2pConnectionContext::pushMessage(P2pMessage&& msg) {
+  writeQueueSize += msg.buffer.size();
+  if (writeQueueSize > P2P_CONNECTION_MAX_WRITE_BUFFER_SIZE) {
+    logger(DEBUGGING) << *this << "Write queue overflows. Interrupt connection";
+    interrupt();
+    return false;
   }
 
+  writeQueue.push_back(std::move(msg));
+  queueEvent.set();
+  return true;
+}
 
-  // --------------------------------
+std::vector<P2pMessage> P2pConnectionContext::popBuffer() {
+  writeOperationStartTime = TimePoint();
+  while (writeQueue.empty() && !stopped) {
+    queueEvent.wait();
+  }
 
-  // P2pConnectionContext implementation
-  // --------------------------------
+  std::vector<P2pMessage> messages(std::move(writeQueue));
+  writeQueue.clear();
+  writeQueueSize = 0;
+  writeOperationStartTime = Clock::now();
+  queueEvent.clear();
+  return messages;
+}
 
+P2pConnectionContext::Clock::duration P2pConnectionContext::writeDuration(TimePoint now) const {
+  return writeOperationStartTime == TimePoint() ? Clock::duration::zero() : now - writeOperationStartTime;
+}
 
-  bool P2pConnectionContext::pushMessage(P2pMessage&& msg) {
-    writeQueueSize += msg.size();
+void P2pConnectionContext::interrupt() {
+  logger(DEBUGGING) << *this << "Interrupt connection";
+  stopped = true;
+  queueEvent.set();
+  if (context != nullptr) {
+    context->interrupt();
+  }
+}
 
-    if (writeQueueSize > P2P_CONNECTION_MAX_WRITE_BUFFER_SIZE) {
-      logger(DEBUGGING) << *this << "Write queue overflows. Interrupt connection";
-      interrupt();
+// --------------------------------
+// NodeServer: start and stop
+// --------------------------------
+NodeServer::NodeServer(System::Dispatcher& dispatcher, CryptoNoteProtocolHandler& payload_handler, Logging::ILogger& log) :
+  m_dispatcher(dispatcher),
+  m_payload_handler(payload_handler),
+  logger(log, "node_server"),
+  m_workingContextGroup(dispatcher),
+  m_stopEvent(dispatcher),
+  m_idleTimer(dispatcher),
+  m_timeoutTimer(dispatcher),
+  m_timedSyncTimer(dispatcher),
+  m_connections_maker_interval(1),
+  m_peerlist_store_interval(60 * 30, false) {
+}
+
+bool NodeServer::init(const NetNodeConfig& config) {
+  if (!config.getTestnet()) {
+    for (const char* seed : SEED_NODES) {
+      append_net_address(m_seed_nodes, seed);
+    }
+  } else {
+    m_network_id.bytes[0] += 1;
+  }
+
+  m_config_folder = config.getConfigFolder();
+  m_p2p_state_filename = config.getP2pStateFilename();
+  init_config();
+  if (!handleConfig(config)) {
+    logger(ERROR, BRIGHT_RED) << "Failed to handle command line";
+    return false;
+  }
+
+  listen(config.getBindIp(), config.getBindPort());
+  if (m_external_port != 0) {
+    logger(INFO) << "External port defined as " << m_external_port;
+  }
+
+  // A node on 127.0.0.1 is not reachable from outside, so there is nothing to ask the router for.
+  const auto bindIp = System::IpAddress::parse(config.getBindIp());
+  if (!config.getUpnp() || (bindIp && bindIp->isLoopback())) {
+    logger(INFO) << "UPnP port mapping skipped";
+  } else {
+    addPortMapping(logger, m_listeningPort);
+  }
+
+  return true;
+}
+
+void NodeServer::listen(const std::string& bindIp, uint16_t port) {
+  m_listeningPort = port;
+  if (const auto address = System::IpAddress::parse(bindIp)) {
+    m_listener = System::TcpListener(m_dispatcher, *address, port);
+    logger(INFO, BRIGHT_GREEN) << "Net service bound on " << System::endpointToString(*address, port);
+    return;
+  }
+
+  try {
+    m_listener = System::TcpListener(m_dispatcher, System::IpAddress(), port);
+    logger(INFO, BRIGHT_GREEN) << "Net service bound on port " << port << ", IPv6 and IPv4";
+  } catch (const std::exception& e) {
+    logger(DEBUGGING) << "No IPv6 here: " << e.what();
+    m_listener = System::TcpListener(m_dispatcher, System::IpAddress::fromV4(0), port);
+    logger(INFO, BRIGHT_GREEN) << "Net service bound on port " << port << ", IPv4";
+  }
+}
+
+bool NodeServer::handleConfig(const NetNodeConfig& config) {
+  m_external_port = config.getExternalPort();
+  m_hide_my_port = config.getHideMyPort();
+  m_peerlist.setAllowPrivate(config.getAllowLocalIp());
+
+  std::vector<NetworkAddress> manual;
+  for (const PeerlistEntry& peer : config.getPeers()) {
+    manual.push_back(peer.adr);
+  }
+  for (const std::string& name : config.getPeerNames()) {
+    append_net_address(manual, name);
+  }
+  // The nodes named by the user are both in the list and the first ones to connect to.
+  m_priority_peers = manual;
+  for (const NetworkAddress& address : manual) {
+    m_peerlist.addManually({address, Crypto::rand<PeerIdType>(), 0});
+  }
+
+  const auto add = [this](std::vector<NetworkAddress>& nodes, const std::vector<NetworkAddress>& addresses, const std::vector<std::string>& names) {
+    nodes.insert(nodes.end(), addresses.begin(), addresses.end());
+    for (const std::string& name : names) {
+      append_net_address(nodes, name);
+    }
+  };
+  add(m_priority_peers, config.getPriorityNodes(), config.getPriorityNodeNames());
+  add(m_seed_nodes, config.getSeedNodes(), config.getSeedNodeNames());
+  add(m_exclusive_peers, config.getExclusiveNodes(), config.getExclusiveNodeNames());
+
+  // An empty list means "connect to anybody", the opposite of what was asked.
+  if (!config.getExclusiveNodeNames().empty() && m_exclusive_peers.empty()) {
+    logger(ERROR, BRIGHT_RED) << "None of the exclusive nodes has been found";
+    return false;
+  }
+  return true;
+}
+
+bool NodeServer::append_net_address(std::vector<NetworkAddress>& nodes, const std::string& hostAndPort) {
+  const auto node = System::parseHostAndPort(hostAndPort);
+  if (!node) {
+    logger(ERROR, BRIGHT_RED) << "Failed to parse the address of a node: '" << hostAndPort << '\'';
+    return false;
+  }
+
+  try {
+    for (const System::IpAddress& ip : System::resolve(node->host)) {
+      nodes.push_back({ip, node->port});
+      logger(DEBUGGING) << node->host << " is " << nodes.back();
+    }
+  } catch (const std::exception& e) {
+    logger(WARNING, BRIGHT_YELLOW) << "Node " << hostAndPort << ": " << e.what();
+    return false;
+  }
+  return true;
+}
+
+void NodeServer::init_config() {
+  m_peerId = Crypto::rand<PeerIdType>();
+  try {
+    std::ifstream file(m_config_folder + "/" + m_p2p_state_filename, std::ios::binary);
+    if (file) {
+      StdInputStream stream(file);
+      BinaryInputStreamSerializer serializer(stream);
+      serialize(serializer);
+    }
+  } catch (const std::exception& e) {
+    logger(WARNING) << "The saved list of nodes cannot be read, starting with an empty one: " << e.what();
+    m_peerlist = PeerlistManager();
+  }
+}
+
+void NodeServer::serialize(ISerializer& s) {
+  uint8_t version = 1;
+  s(version, "version");
+  if (version != 1) {
+    throw std::runtime_error("unknown version");
+  }
+  m_peerlist.serialize(s);
+  s(m_peerId, "peer_id");
+}
+
+bool NodeServer::store_config() {
+  try {
+    if (!Tools::create_directories_if_necessary(m_config_folder)) {
+      logger(WARNING) << "Failed to create data directory: " << m_config_folder;
       return false;
     }
 
-    writeQueue.push_back(std::move(msg));
-    queueEvent.set();
+    const std::string path = m_config_folder + "/" + m_p2p_state_filename;
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file) {
+      logger(WARNING) << "Failed to save the list of nodes to " << path;
+      return false;
+    }
+
+    StdOutputStream stream(file);
+    BinaryOutputStreamSerializer serializer(stream);
+    serialize(serializer);
     return true;
+  } catch (const std::exception& e) {
+    logger(WARNING) << "Failed to save the list of nodes: " << e.what();
   }
+  return false;
+}
 
-  std::vector<P2pMessage> P2pConnectionContext::popBuffer() {
-    writeOperationStartTime = TimePoint();
+bool NodeServer::run() {
+  logger(INFO) << "Starting node_server";
 
-    while (writeQueue.empty() && !stopped) {
-      queueEvent.wait();
-    }
+  m_workingContextGroup.spawn([this] { acceptLoop(); });
+  m_workingContextGroup.spawn([this] { onIdle(); });
+  m_workingContextGroup.spawn([this] { timedSyncLoop(); });
+  m_workingContextGroup.spawn([this] { timeoutLoop(); });
 
-    std::vector<P2pMessage> msgs(std::move(writeQueue));
-    writeQueue.clear();
-    writeQueueSize = 0;
-    writeOperationStartTime = Clock::now();
-    queueEvent.clear();
-    return msgs;
+  m_stopEvent.wait();
+
+  logger(INFO) << "Stopping node_server and its " << m_connections.size() << " connections...";
+  interrupt_object(m_workingContextGroup);
+  m_workingContextGroup.wait();
+
+  logger(INFO) << "node_server loop stopped";
+  return true;
+}
+
+bool NodeServer::sendStopSignal() {
+  m_stop = true;
+  m_dispatcher.remoteSpawn([this] {
+    m_stopEvent.set();
+    m_payload_handler.stop();
+  });
+  logger(INFO, BRIGHT_YELLOW) << "Stop signal sent";
+  return true;
+}
+
+bool NodeServer::deinit() {
+  return store_config();
+}
+
+// --------------------------------
+// Messages
+// --------------------------------
+int NodeServer::handleCommand(const LevinProtocol::Command& cmd, BinaryArray& out, P2pConnectionContext& ctx, bool& handled) {
+  handled = true;
+  const bool introduced = ctx.m_state != CryptoNoteConnectionContext::state_befor_handshake;
+
+  if (cmd.command == COMMAND_PING::ID) {
+    return invokeAdaptor<COMMAND_PING>(cmd.buf, out, [&](auto& arg, auto& rsp) { return handle_ping(arg, rsp, ctx); });
   }
-
-  uint64_t P2pConnectionContext::writeDuration(TimePoint now) const { // in milliseconds
-    return writeOperationStartTime == TimePoint() ? 0 : std::chrono::duration_cast<std::chrono::milliseconds>(now - writeOperationStartTime).count();
+  if (cmd.command == COMMAND_HANDSHAKE::ID && !cmd.isResponse) {
+    return invokeAdaptor<COMMAND_HANDSHAKE>(cmd.buf, out, [&](auto& arg, auto& rsp) { return handle_handshake(arg, rsp, ctx); });
   }
-
-  void P2pConnectionContext::interrupt() {
-    logger(DEBUGGING) << *this << "Interrupt connection";
-    assert(context != nullptr);
-    stopped = true;
-    queueEvent.set();
-    context->interrupt();
+  if (!introduced) {
+    throw ProtocolViolation("message " + std::to_string(cmd.command) + " before the handshake");
   }
-
-
-  template <typename Command, typename Handler>
-  int invokeAdaptor(const BinaryArray& reqBuf, BinaryArray& resBuf, P2pConnectionContext& ctx, Handler handler) {
-    typedef typename Command::request Request;
-    typedef typename Command::response Response;
-    int command = Command::ID;
-
-    Request req = boost::value_initialized<Request>();
-
-    if (!LevinProtocol::decode(reqBuf, req)) {
-      throw std::runtime_error("Failed to load_from_binary in command " + std::to_string(command));
-    }
-
-    Response res = boost::value_initialized<Response>();
-    int ret = handler(command, req, res, ctx);
-    resBuf = LevinProtocol::encode(res);
-    return ret;
-  }
-
-  NodeServer::NodeServer(System::Dispatcher& dispatcher, CryptoNote::CryptoNoteProtocolHandler& payload_handler, Logging::ILogger& log) :
-    m_dispatcher(dispatcher),
-    m_workingContextGroup(dispatcher),
-    m_payload_handler(payload_handler),
-    m_allow_local_ip(true),
-    m_hide_my_port(false),
-    m_network_id(CRYPTONOTE_NETWORK),
-    logger(log, "node_server"),
-    m_stopEvent(m_dispatcher),
-    m_idleTimer(m_dispatcher),
-    m_timedSyncTimer(m_dispatcher),
-    m_timeoutTimer(m_dispatcher),
-    m_stop(false),
-    // intervals
-    // m_peer_handshake_idle_maker_interval(CryptoNote::P2P_DEFAULT_HANDSHAKE_INTERVAL),
-    m_connections_maker_interval(1),
-    m_peerlist_store_interval(60*30, false) {
-  }
-
-  void NodeServer::serialize(ISerializer& s) {
-    uint8_t version = 1;
-    s(version, "version");
-    
-    if (version != 1) {
-      return;
-    }
-
-    s(m_peerlist, "peerlist");
-    s(m_config.m_peer_id, "peer_id");
-  }
-
-    using namespace std::placeholders;
-
-#define INVOKE_HANDLER(CMD, Handler)     \
-    case CMD::ID:                        \
-    {                                    \
-        ret = invokeAdaptor<CMD>(        \
-            cmd.buf,                     \
-            out,                         \
-            ctx,                         \
-            std::bind(                   \
-                Handler,                 \
-                this,                    \
-                std::placeholders::_1,   \
-                std::placeholders::_2,   \
-                std::placeholders::_3,   \
-                std::placeholders::_4)); \
-        break;                           \
-    }
-
-  int NodeServer::handleCommand(const LevinProtocol::Command& cmd, BinaryArray& out, P2pConnectionContext& ctx, bool& handled) {
-    int ret = 0;
-    handled = true;
-
-    if (cmd.isResponse && cmd.command == COMMAND_TIMED_SYNC::ID) {
+  if (cmd.command == COMMAND_TIMED_SYNC::ID) {
+    if (cmd.isResponse) {
       if (!handleTimedSyncResponse(cmd.buf, ctx)) {
-        // invalid response, close connection
-        ctx.m_state = CryptoNoteConnectionContext::state_shutdown;
+        ctx.misbehaved();
       }
       return 0;
     }
-
-    switch (cmd.command) {
-      INVOKE_HANDLER(COMMAND_HANDSHAKE, &NodeServer::handle_handshake)
-      INVOKE_HANDLER(COMMAND_TIMED_SYNC, &NodeServer::handle_timed_sync)
-      INVOKE_HANDLER(COMMAND_PING, &NodeServer::handle_ping)
-#ifdef ALLOW_DEBUG_COMMANDS
-      INVOKE_HANDLER(COMMAND_REQUEST_STAT_INFO, &NodeServer::handle_get_stat_info)
-      INVOKE_HANDLER(COMMAND_REQUEST_NETWORK_STATE, &NodeServer::handle_get_network_state)
-      INVOKE_HANDLER(COMMAND_REQUEST_PEER_ID, &NodeServer::handle_get_peer_id)
-#endif
-    default: {
-        handled = false;
-        ret = m_payload_handler.handleCommand(cmd.isNotify, cmd.command, cmd.buf, out, ctx, handled);
-      }
-    }
-
-    return ret;
+    return invokeAdaptor<COMMAND_TIMED_SYNC>(cmd.buf, out, [&](auto& arg, auto& rsp) { return handle_timed_sync(arg, rsp, ctx); });
   }
 
-#undef INVOKE_HANDLER
+  handled = false;
+  return m_payload_handler.handleCommand(cmd.isNotify, cmd.command, cmd.buf, out, ctx, handled);
+}
 
-  // --------------------------------
+basic_node_data NodeServer::get_local_node_data() const {
+  basic_node_data data;
+  data.network_id = m_network_id;
+  data.version = P2PProtocolVersion::CURRENT;
+  data.local_time = static_cast<uint64_t>(time(nullptr));
+  data.my_port = m_hide_my_port ? 0 : m_external_port != 0 ? m_external_port : m_listeningPort;
+  data.peer_id = m_peerId;
+  return data;
+}
 
-  
-  void NodeServer::init_options(boost::program_options::options_description& desc)
-  {
-    command_line::add_arg(desc, arg_p2p_bind_ip);
-    command_line::add_arg(desc, arg_p2p_bind_port);
-    command_line::add_arg(desc, arg_p2p_external_port);
-    command_line::add_arg(desc, arg_p2p_allow_local_ip);
-    command_line::add_arg(desc, arg_p2p_add_peer);
-    command_line::add_arg(desc, arg_p2p_add_priority_node);
-    command_line::add_arg(desc, arg_p2p_add_exclusive_node);
-    command_line::add_arg(desc, arg_p2p_seed_node);    
-    command_line::add_arg(desc, arg_p2p_hide_my_port);
+int NodeServer::handle_handshake(COMMAND_HANDSHAKE::request& arg, COMMAND_HANDSHAKE::response& rsp, P2pConnectionContext& context) {
+  if (!context.m_is_income || context.m_state != CryptoNoteConnectionContext::state_befor_handshake) {
+    throw ProtocolViolation("second or unexpected handshake");
   }
-  // --------------------------------
-
-  
-  bool NodeServer::init_config() {
-    try {
-      std::string state_file_path = m_config_folder + "/" + m_p2p_state_filename;
-      bool loaded = false;
-
-      try {
-        std::ifstream p2p_data;
-        p2p_data.open(state_file_path, std::ios_base::binary | std::ios_base::in);
-
-        if (!p2p_data.fail()) {
-          StdInputStream inputStream(p2p_data);
-          BinaryInputStreamSerializer a(inputStream);
-          CryptoNote::serialize(*this, a);
-          loaded = true;
-        }
-      } catch (std::exception&) {
-      }
-
-      if (!loaded) {
-        make_default_config();
-      }
-
-      //at this moment we have hardcoded config
-      m_config.m_net_config.handshake_interval = CryptoNote::P2P_DEFAULT_HANDSHAKE_INTERVAL;
-      m_config.m_net_config.connections_count = CryptoNote::P2P_DEFAULT_CONNECTIONS_COUNT;
-      m_config.m_net_config.packet_max_size = CryptoNote::P2P_DEFAULT_PACKET_MAX_SIZE; //20 MB limit
-      m_config.m_net_config.config_id = 0; // initial config
-      m_config.m_net_config.connection_timeout = CryptoNote::P2P_DEFAULT_CONNECTION_TIMEOUT;
-      m_config.m_net_config.ping_connection_timeout = CryptoNote::P2P_DEFAULT_PING_CONNECTION_TIMEOUT;
-      m_config.m_net_config.send_peerlist_sz = CryptoNote::P2P_DEFAULT_PEERS_IN_HANDSHAKE;
-
-      m_first_connection_maker_call = true;
-    } catch (const std::exception& e) {
-      logger(ERROR) << "init_config failed: " << e.what();
-      return false;
-    }
-    return true;
+  if (arg.node_data.network_id != m_network_id) {
+    logger(DEBUGGING) << context << "node of another network: " << arg.node_data.network_id;
+    context.shutdown();
+    return 1;
   }
 
-  // --------------------------------
- 
-  void NodeServer::for_each_connection(std::function<void(CryptoNoteConnectionContext&, PeerIdType)> f)
-  {
-    for (auto& ctx : m_connections) {
-      f(ctx.second, ctx.second.peerId);
-    }
+  context.version = arg.node_data.version;
+  if (!m_payload_handler.process_payload_sync_data(arg.payload_data, context, true)) {
+    context.misbehaved();
+    return 1;
+  }
+  context.peerId = arg.node_data.peer_id;
+
+  if (context.peerId != m_peerId && try_ping(arg.node_data, context)) {
+    // Only an address that has answered may be told to others.
+    const NetworkAddress address{context.m_remote.ip, static_cast<uint16_t>(arg.node_data.my_port)};
+    m_peerlist.addWhite({address, context.peerId, static_cast<uint64_t>(time(nullptr))});
+    logger(TRACE) << context << "BACK PING SUCCESS, " << address << " added to whitelist";
   }
 
-  // --------------------------------
- 
-  void NodeServer::externalRelayNotifyToAll(int command, const BinaryArray& data_buff) {
-    m_dispatcher.remoteSpawn([this, command, data_buff] {
-      relay_notify_to_all(command, data_buff, nullptr);
-    });
+  rsp.peers = m_peerlist.tell(context.m_remote.ip, PEERS_TO_TELL);
+  rsp.node_data = get_local_node_data();
+  m_payload_handler.get_payload_sync_data(rsp.payload_data);
+  logger(DEBUGGING, BRIGHT_GREEN) << context << "COMMAND_HANDSHAKE";
+  return 1;
+}
+
+int NodeServer::handle_timed_sync(COMMAND_TIMED_SYNC::request& arg, COMMAND_TIMED_SYNC::response& rsp, P2pConnectionContext& context) {
+  if (!m_payload_handler.process_payload_sync_data(arg.payload_data, context, false)) {
+    context.misbehaved();
+    return 1;
   }
 
-  // --------------------------------
+  rsp.local_time = static_cast<uint64_t>(time(nullptr));
+  rsp.peers = m_peerlist.tell(context.m_remote.ip, PEERS_TO_TELL);
+  m_payload_handler.get_payload_sync_data(rsp.payload_data);
+  logger(TRACE) << context << "COMMAND_TIMED_SYNC";
+  return 1;
+}
 
-  bool NodeServer::make_default_config()
-  {
-    m_config.m_peer_id  = Crypto::rand<uint64_t>();
-    return true;
-  }
-  
-  // --------------------------------
+int NodeServer::handle_ping(COMMAND_PING::request&, COMMAND_PING::response& rsp, P2pConnectionContext& context) {
+  logger(TRACE) << context << "COMMAND_PING";
+  rsp.status = COMMAND_PING::STATUS_OK;
+  rsp.peer_id = m_peerId;
+  return 1;
+}
 
-  
-  bool NodeServer::handle_command_line(const boost::program_options::variables_map& vm)
-  {
-    m_bind_ip = command_line::get_arg(vm, arg_p2p_bind_ip);
-    m_port = command_line::get_arg(vm, arg_p2p_bind_port);
-    m_external_port = command_line::get_arg(vm, arg_p2p_external_port);
-    m_allow_local_ip = command_line::get_arg(vm, arg_p2p_allow_local_ip);
-
-    if (command_line::has_arg(vm, arg_p2p_add_peer))
-    {       
-      std::vector<std::string> perrs = command_line::get_arg(vm, arg_p2p_add_peer);
-      for(const std::string& pr_str: perrs)
-      {
-        PeerlistEntry pe = boost::value_initialized<PeerlistEntry>();
-        pe.id = Crypto::rand<uint64_t>();
-        bool r = parse_peer_from_string(pe.adr, pr_str);
-        if (!(r)) { logger(ERROR, BRIGHT_RED) << "Failed to parse address from string: " << pr_str; return false; }
-        m_command_line_peers.push_back(pe);
-      }
-    }
-
-    if (command_line::has_arg(vm,arg_p2p_add_exclusive_node)) {
-      if (!parse_peers_and_add_to_container(vm, arg_p2p_add_exclusive_node, m_exclusive_peers))
-        return false;
-    }
-    if (command_line::has_arg(vm, arg_p2p_add_priority_node)) {
-      if (!parse_peers_and_add_to_container(vm, arg_p2p_add_priority_node, m_priority_peers))
-        return false;
-    }
-    if (command_line::has_arg(vm, arg_p2p_seed_node)) {
-      if (!parse_peers_and_add_to_container(vm, arg_p2p_seed_node, m_seed_nodes))
-        return false;
-    }
-
-    if (command_line::has_arg(vm, arg_p2p_hide_my_port)) {
-      m_hide_my_port = true;
-    }
-
-    return true;
-  }
-
-  bool NodeServer::handleConfig(const NetNodeConfig& config) {
-    m_bind_ip = config.getBindIp();
-    m_port = std::to_string(config.getBindPort());
-    m_external_port = config.getExternalPort();
-    m_allow_local_ip = config.getAllowLocalIp();
-
-    auto peers = config.getPeers();
-    std::copy(peers.begin(), peers.end(), std::back_inserter(m_command_line_peers));
-
-    auto exclusiveNodes = config.getExclusiveNodes();
-    std::copy(exclusiveNodes.begin(), exclusiveNodes.end(), std::back_inserter(m_exclusive_peers));
-
-    auto priorityNodes = config.getPriorityNodes();
-    std::copy(priorityNodes.begin(), priorityNodes.end(), std::back_inserter(m_priority_peers));
-
-    auto seedNodes = config.getSeedNodes();
-    std::copy(seedNodes.begin(), seedNodes.end(), std::back_inserter(m_seed_nodes));
-
-    std::vector<NetworkAddress> namedPeers;
-    for (const auto& name : config.getPeerNames()) {
-      append_net_address(namedPeers, name);
-    }
-    for (const auto& address : namedPeers) {
-      PeerlistEntry pe = boost::value_initialized<PeerlistEntry>();
-      pe.id = Crypto::rand<uint64_t>();
-      pe.adr = address;
-      m_command_line_peers.push_back(pe);
-    }
-    for (const auto& name : config.getPriorityNodeNames()) {
-      append_net_address(m_priority_peers, name);
-    }
-    for (const auto& name : config.getSeedNodeNames()) {
-      append_net_address(m_seed_nodes, name);
-    }
-    for (const auto& name : config.getExclusiveNodeNames()) {
-      append_net_address(m_exclusive_peers, name);
-    }
-    // An empty list means "connect to anybody", the opposite of what was asked.
-    if (!config.getExclusiveNodeNames().empty() && m_exclusive_peers.empty()) {
-      logger(ERROR, BRIGHT_RED) << "None of the exclusive nodes has been found";
-      return false;
-    }
-
-    m_hide_my_port = config.getHideMyPort();
-    return true;
-  }
-
-  bool NodeServer::append_net_address(std::vector<NetworkAddress>& nodes, const std::string& addr) {
-    size_t pos = addr.find_last_of(':');
-    if (!(std::string::npos != pos && addr.length() - 1 != pos && 0 != pos)) {
-      logger(ERROR, BRIGHT_RED) << "Failed to parse seed address from string: '" << addr << '\'';
-      return false;
-    }
-    
-    std::string host = addr.substr(0, pos);
-
-    try {
-      uint32_t port = Common::fromString<uint32_t>(addr.substr(pos + 1));
-
-      System::Ipv4Resolver resolver(m_dispatcher);
-      auto addr = resolver.resolve(host);
-      nodes.push_back(NetworkAddress{hostToNetwork(addr.getValue()), port});
-
-      logger(TRACE) << "Added seed node: " << nodes.back() << " (" << host << ")";
-
-    } catch (const std::exception& e) {
-      logger(ERROR, BRIGHT_YELLOW) << "Failed to resolve host name '" << host << "': " << e.what();
-      return false;
-    }
-
-    return true;
-  }
-
-
-  // --------------------------------
-
-  
-  bool NodeServer::init(const NetNodeConfig& config) {
-    if (!config.getTestnet()) {
-      for (auto seed : CryptoNote::SEED_NODES) {
-        append_net_address(m_seed_nodes, seed);
-      }
-    } else {
-      m_network_id.data[0] += 1;
-    }
-
-    if (!handleConfig(config)) { 
-      logger(ERROR, BRIGHT_RED) << "Failed to handle command line"; 
-      return false; 
-    }
-    m_config_folder = config.getConfigFolder();
-    m_p2p_state_filename = config.getP2pStateFilename();
-
-    if (!init_config()) {
-      logger(ERROR, BRIGHT_RED) << "Failed to init config."; 
-      return false; 
-    }
-
-    if (!m_peerlist.init(m_allow_local_ip)) { 
-      logger(ERROR, BRIGHT_RED) << "Failed to init peerlist."; 
-      return false; 
-    }
-
-    for(auto& p: m_command_line_peers)
-      m_peerlist.append_with_peer_white(p);
-    
-    //only in case if we really sure that we have external visible ip
-    m_have_address = true;
-    m_ip_address = 0;
-    m_last_stat_request_time = 0;
-
-    //configure self
-    // m_net_server.get_config_object().m_pcommands_handler = this;
-    // m_net_server.get_config_object().m_invoke_timeout = CryptoNote::P2P_DEFAULT_INVOKE_TIMEOUT;
-
-    //try to bind
-    logger(INFO) << "Binding on " << m_bind_ip << ":" << m_port;
-    m_listeningPort = Common::fromString<uint16_t>(m_port);
-
-    m_listener = System::TcpListener(m_dispatcher, System::Ipv4Address(m_bind_ip), static_cast<uint16_t>(m_listeningPort));
-
-    logger(INFO, BRIGHT_GREEN) << "Net service bound on " << m_bind_ip << ":" << m_listeningPort;
-
-    if(m_external_port)
-      logger(INFO) << "External port defined as " << m_external_port;
-
-    // A node on 127.0.0.1 is not reachable from outside, so there is nothing to ask the router for.
-    if (System::Ipv4Address(m_bind_ip).isLoopback()) {
-      logger(INFO) << "Bound to loopback, UPnP port mapping skipped";
-    } else {
-      addPortMapping(logger, m_listeningPort);
-    }
-
-    return true;
-  }
-  // --------------------------------
-
-  
-  CryptoNote::CryptoNoteProtocolHandler& NodeServer::get_payload_object()
-  {
-    return m_payload_handler;
-  }
-  // --------------------------------
-
-  
-  bool NodeServer::run() {
-    logger(INFO) << "Starting node_server";
-
-    m_workingContextGroup.spawn(std::bind(&NodeServer::acceptLoop, this));
-    m_workingContextGroup.spawn(std::bind(&NodeServer::onIdle, this));
-    m_workingContextGroup.spawn(std::bind(&NodeServer::timedSyncLoop, this));
-    m_workingContextGroup.spawn(std::bind(&NodeServer::timeoutLoop, this));
-
-    m_stopEvent.wait();
-
-    logger(INFO) << "Stopping node_server and it's " << m_connections.size() << " connections...";
-	interrupt_object(m_workingContextGroup);//z
-    m_workingContextGroup.wait();
-
-    logger(INFO) << "node_server loop stopped";
-    return true;
-  }
-
-  // --------------------------------
-
-  
-  uint64_t NodeServer::get_connections_count() {
-    return m_connections.size();
-  }
-  // --------------------------------
-
-  
-  bool NodeServer::deinit()  {
-    return store_config();
-  }
-
-  // --------------------------------
-
-  
-  bool NodeServer::store_config()
-  {
-    try {
-      if (!Tools::create_directories_if_necessary(m_config_folder)) {
-        logger(INFO) << "Failed to create data directory: " << m_config_folder;
-        return false;
-      }
-
-      std::string state_file_path = m_config_folder + "/" + m_p2p_state_filename;
-      std::ofstream p2p_data;
-      p2p_data.open(state_file_path, std::ios_base::binary | std::ios_base::out | std::ios::trunc);
-      if (p2p_data.fail())  {
-        logger(INFO) << "Failed to save config to file " << state_file_path;
-        return false;
-      };
-
-      StdOutputStream stream(p2p_data);
-      BinaryOutputStreamSerializer a(stream);
-      CryptoNote::serialize(*this, a);
-      return true;
-    } catch (const std::exception& e) {
-      logger(WARNING) << "store_config failed: " << e.what();
-    }
-
+bool NodeServer::handleTimedSyncResponse(const BinaryArray& in, P2pConnectionContext& context) {
+  COMMAND_TIMED_SYNC::response rsp{};
+  if (!LevinProtocol::decode(in, rsp)) {
     return false;
   }
-  // --------------------------------
 
-  
-  bool NodeServer::sendStopSignal()  {
-    m_stop = true;
+  rememberPeers(std::move(rsp.peers), rsp.local_time, context);
+  if (!context.m_is_income) {
+    m_peerlist.addWhite({context.m_remote, context.peerId, static_cast<uint64_t>(time(nullptr))});
+  }
+  return m_payload_handler.process_payload_sync_data(rsp.payload_data, context, false);
+}
 
-    m_dispatcher.remoteSpawn([this] {
-      m_stopEvent.set();
-      m_payload_handler.stop();
+bool NodeServer::try_ping(const basic_node_data& node_data, P2pConnectionContext& context) {
+  if (node_data.my_port == 0 || node_data.my_port > UINT16_MAX) {
+    return false;
+  }
+
+  const NetworkAddress address{context.m_remote.ip, static_cast<uint16_t>(node_data.my_port)};
+  try {
+    COMMAND_PING::request req;
+    COMMAND_PING::response rsp;
+    bool answered = false;
+    System::Context<> pingContext(m_dispatcher, [&] {
+      auto connection = System::TcpConnector(m_dispatcher).connect(address.ip, address.port);
+      answered = LevinProtocol(connection, [](uint32_t) { return messageLimit(COMMAND_PING::ID, false); }).invoke(COMMAND_PING::ID, req, rsp);
+    });
+    System::Context<> timeoutContext(m_dispatcher, [&] {
+      System::Timer(m_dispatcher).sleep(std::chrono::milliseconds(P2P_DEFAULT_CONNECTION_TIMEOUT * 2));
+      logger(DEBUGGING) << context << "Back ping timed out " << address;
+      interrupt_object(pingContext);
     });
 
-    logger(INFO, BRIGHT_YELLOW) << "Stop signal sent";
+    pingContext.get();
+    if (!answered || rsp.status != COMMAND_PING::STATUS_OK || rsp.peer_id != node_data.peer_id) {
+      logger(DEBUGGING) << context << "Back ping of " << address << ": wrong answer";
+      return false;
+    }
+  } catch (const std::exception& e) {
+    logger(DEBUGGING) << context << "Back ping of " << address << " failed: " << e.what();
+    return false;
+  }
+  return true;
+}
+
+void NodeServer::rememberPeers(std::vector<PeerlistEntry> peers, uint64_t remoteTime, const CryptoNoteConnectionContext& context) {
+  // The clock of the other side may be wrong, only the age of the entries matters. An entry "from the future" used to
+  // break the connection, though a second of rounding is enough for it.
+  const uint64_t now = static_cast<uint64_t>(time(nullptr));
+  for (PeerlistEntry& peer : peers) {
+    const uint64_t age = remoteTime - std::min(remoteTime, peer.last_seen);
+    peer.last_seen = peer.last_seen == 0 ? 0 : now - std::min(now, age);
+  }
+  logger(TRACE) << context << "REMOTE PEERLIST: \n" << print_peerlist_to_string(peers);
+  m_peerlist.merge(peers, context.m_remote.ip);
+}
+
+// --------------------------------
+// Sending
+// --------------------------------
+void NodeServer::forEachConnection(const std::function<void(P2pConnectionContext&)>& action) {
+  // A copy of the numbers: the list may change during the action
+  std::vector<net_connection_id> ids;
+  ids.reserve(m_connections.size());
+  for (const auto& [id, connection] : m_connections) {
+    ids.push_back(id);
+  }
+  for (const net_connection_id id : ids) {
+    const auto it = m_connections.find(id);
+    if (it != m_connections.end()) {
+      action(it->second);
+    }
+  }
+}
+
+void NodeServer::for_each_connection(std::function<void(CryptoNoteConnectionContext&, PeerIdType)> f) {
+  for (auto& [id, connection] : m_connections) {
+    f(connection, connection.peerId);
+  }
+}
+
+void NodeServer::relay_notify_to_all(int command, const BinaryArray& data_buff, const net_connection_id* excludeConnection) {
+  forEachConnection([&](P2pConnectionContext& conn) {
+    if ((excludeConnection == nullptr || conn.m_connection_id != *excludeConnection) &&
+        (conn.m_state == CryptoNoteConnectionContext::state_normal || conn.m_state == CryptoNoteConnectionContext::state_synchronizing)) {
+      conn.pushMessage({P2pMessage::NOTIFY, static_cast<uint32_t>(command), data_buff});
+    }
+  });
+}
+
+void NodeServer::externalRelayNotifyToAll(int command, const BinaryArray& data_buff) {
+  m_dispatcher.remoteSpawn([this, command, data_buff] { relay_notify_to_all(command, data_buff, nullptr); });
+}
+
+bool NodeServer::invoke_notify_to_peer(int command, const BinaryArray& buffer, const CryptoNoteConnectionContext& context) {
+  const auto it = m_connections.find(context.m_connection_id);
+  return it != m_connections.end() && it->second.pushMessage({P2pMessage::NOTIFY, static_cast<uint32_t>(command), buffer});
+}
+
+void NodeServer::timedSync() {
+  COMMAND_TIMED_SYNC::request arg{};
+  m_payload_handler.get_payload_sync_data(arg.payload_data);
+  const BinaryArray message = LevinProtocol::encode(arg);
+  forEachConnection([&](P2pConnectionContext& conn) {
+    if (conn.m_state == CryptoNoteConnectionContext::state_normal || conn.m_state == CryptoNoteConnectionContext::state_idle) {
+      conn.pushMessage({P2pMessage::COMMAND, COMMAND_TIMED_SYNC::ID, message});
+    }
+  });
+}
+
+// --------------------------------
+// Outgoing connections
+// --------------------------------
+bool NodeServer::handshake(LevinProtocol& proto, P2pConnectionContext& context, bool just_take_peerlist) {
+  COMMAND_HANDSHAKE::request arg{};
+  COMMAND_HANDSHAKE::response rsp{};
+  arg.node_data = get_local_node_data();
+  m_payload_handler.get_payload_sync_data(arg.payload_data);
+
+  if (!proto.invoke(COMMAND_HANDSHAKE::ID, arg, rsp)) {
+    logger(DEBUGGING) << context << "no answer to the handshake";
+    return false;
+  }
+  if (rsp.node_data.network_id != m_network_id) {
+    logger(DEBUGGING) << context << "node of another network: " << rsp.node_data.network_id;
+    return false;
+  }
+  if (rsp.node_data.peer_id == m_peerId) {
+    logger(DEBUGGING) << context << "this is our own address";
+    m_peerlist.remove(context.m_remote);
+    return false;
+  }
+
+  context.version = rsp.node_data.version;
+  rememberPeers(std::move(rsp.peers), rsp.node_data.local_time, context);
+  if (just_take_peerlist) {
     return true;
   }
-// --------------------------------
-bool NodeServer::handshake(CryptoNote::LevinProtocol& proto, P2pConnectionContext& context, bool just_take_peerlist) {
-	  
-    COMMAND_HANDSHAKE::request arg;
-    COMMAND_HANDSHAKE::response rsp;
-	
-    get_local_node_data(arg.node_data);
-    m_payload_handler.get_payload_sync_data(arg.payload_data);
 
-    if (!proto.invoke(COMMAND_HANDSHAKE::ID, arg, rsp)) {
-		
-      logger(Logging::DEBUGGING) 
-		<< context 
-		<< "Failed to invoke COMMAND_HANDSHAKE, closing connection.";
-		
+  if (!m_payload_handler.process_payload_sync_data(rsp.payload_data, context, true)) {
+    logger(DEBUGGING) << context << "wrong height in the handshake";
+    return false;
+  }
+  context.peerId = rsp.node_data.peer_id;
+  logger(DEBUGGING) << context << "COMMAND_HANDSHAKE INVOKED OK";
+  return true;
+}
+
+bool NodeServer::try_to_connect_and_handshake_with_new_peer(const NetworkAddress& address, bool just_take_peerlist) {
+  if (isBanned(address.ip)) {
+    return false;
+  }
+
+  Failures& failures = m_failures[address];
+  failures.lastTry = Clock::now();
+  if (connectAndHandshake(address, just_take_peerlist)) {
+    m_failures.erase(address);
+    return true;
+  }
+
+  Failures& again = m_failures[address];  // the list may have changed while we were connecting
+  ++again.count;
+  again.lastTry = Clock::now();
+  if (m_failures.size() > 1000) {
+    std::erase_if(m_failures, [this](const auto& item) { return !isWaiting(item.first); });
+  }
+  return false;
+}
+
+// Dead addresses take five seconds each. The longer an address is silent, the rarer it is asked, but a node left
+// without any connection asks everybody again soon: most likely it was its own network that had failed.
+bool NodeServer::isWaiting(const NetworkAddress& address) const {
+  const auto it = m_failures.find(address);
+  if (it == m_failures.end() || it->second.count == 0) {
+    return false;
+  }
+  const auto limit = get_outgoing_connections_count() == 0 ? 20s : 600s;
+  const auto pause = std::min<std::chrono::seconds>(5s * (1 << std::min(it->second.count, 8u)), limit);
+  return Clock::now() < it->second.lastTry + pause;
+}
+
+bool NodeServer::connectAndHandshake(const NetworkAddress& address, bool just_take_peerlist) {
+  logger(DEBUGGING) << "Connecting to " << address << "...";
+  try {
+    System::TcpConnection connection;
+    try {
+      System::Context<System::TcpConnection> connectionContext(m_dispatcher, [&] {
+        return System::TcpConnector(m_dispatcher).connect(address.ip, address.port);
+      });
+      System::Context<> timeoutContext(m_dispatcher, [&] {
+        System::Timer(m_dispatcher).sleep(std::chrono::milliseconds(P2P_DEFAULT_CONNECTION_TIMEOUT));
+        interrupt_object(connectionContext);
+      });
+      connection = std::move(connectionContext.get());
+    } catch (const System::InterruptedException&) {
+      logger(DEBUGGING) << "Connection to " << address << " timed out";
       return false;
     }
 
-    context.version = rsp.node_data.version;
+    P2pConnectionContext ctx(m_dispatcher, logger.getLogger(), std::move(connection));
+    ctx.m_connection_id = ++m_lastConnectionId;
+    ctx.m_remote = address;
+    ctx.m_started = time(nullptr);
 
-    if (rsp.node_data.network_id != m_network_id) {
-		
-      logger(Logging::DEBUGGING) 
-		<< context 
-		<< "COMMAND_HANDSHAKE Failed, wrong network!  (" 
-		<< rsp.node_data.network_id 
-		<< "), closing connection.";
-		
-      return false;
-    }
-
-    if (!handle_remote_peerlist(rsp.local_peerlist, rsp.node_data.local_time, context)) {
-		
-      logger(Logging::ERROR) 
-		<< context 
-		<< "COMMAND_HANDSHAKE: failed to handle_remote_peerlist(...), closing connection.";
-		
+    try {
+      System::Context<bool> handshakeContext(m_dispatcher, [&] {
+        LevinProtocol proto(ctx.connection, [](uint32_t command) { return messageLimit(command, false); });
+        return handshake(proto, ctx, just_take_peerlist);
+      });
+      System::Context<> timeoutContext(m_dispatcher, [&] {
+        // One timeout for this handshake and two for the ping back from the other side
+        System::Timer(m_dispatcher).sleep(std::chrono::milliseconds(P2P_DEFAULT_CONNECTION_TIMEOUT * 3));
+        interrupt_object(handshakeContext);
+      });
+      if (!handshakeContext.get()) {
+        return false;
+      }
+    } catch (const System::InterruptedException&) {
+      logger(DEBUGGING) << "Handshake with " << address << " timed out";
       return false;
     }
 
     if (just_take_peerlist) {
+      logger(DEBUGGING, BRIGHT_GREEN) << ctx << "CONNECTION HANDSHAKED OK AND CLOSED.";
       return true;
     }
+    m_peerlist.addWhite({address, ctx.peerId, static_cast<uint64_t>(time(nullptr))});
 
-    if (!m_payload_handler.process_payload_sync_data(rsp.payload_data, context, true)) {
-		
-      logger(Logging::ERROR) 
-		<< context 
-		<< "COMMAND_HANDSHAKE invoked, but process_payload_sync_data returned false, dropping connection.";
-		
+    if (m_stop) {
+      throw System::InterruptedException();
+    }
+
+    const net_connection_id id = ctx.m_connection_id;
+    P2pConnectionContext& stored = m_connections.emplace(id, std::move(ctx)).first->second;
+    m_workingContextGroup.spawn([this, id, &stored] { connectionHandler(id, stored); });
+    return true;
+  } catch (const System::InterruptedException&) {
+    throw;
+  } catch (const std::exception& e) {
+    logger(DEBUGGING) << "Connection to " << address << " failed: " << e.what();
+  }
+  return false;
+}
+
+size_t NodeServer::get_outgoing_connections_count() const {
+  return std::count_if(m_connections.begin(), m_connections.end(), [](const auto& item) { return !item.second.m_is_income; });
+}
+
+bool NodeServer::is_peer_used(const PeerlistEntry& peer) const {
+  return peer.id == m_peerId || std::any_of(m_connections.begin(), m_connections.end(), [&](const auto& item) {
+    const P2pConnectionContext& connection = item.second;
+    return connection.peerId == peer.id || (!connection.m_is_income && connection.m_remote == peer.adr);
+  });
+}
+
+bool NodeServer::is_addr_connected(const NetworkAddress& address) const {
+  return std::any_of(m_connections.begin(), m_connections.end(), [&](const auto& item) {
+    return !item.second.m_is_income && item.second.m_remote == address;
+  });
+}
+
+bool NodeServer::connect_to_peerlist(const std::vector<NetworkAddress>& peers) {
+  for (const NetworkAddress& address : peers) {
+    if (m_stop) {
       return false;
     }
+    if (!is_addr_connected(address) && !isWaiting(address)) {
+      try_to_connect_and_handshake_with_new_peer(address);
+    }
+  }
+  return !m_stop;
+}
 
-    context.peerId = rsp.node_data.peer_id;
-    m_peerlist.set_peer_just_seen(rsp.node_data.peer_id, context.m_remote_ip, context.m_remote_port);
+bool NodeServer::make_new_connection_from_peerlist(bool white_list) {
+  std::vector<PeerlistEntry> candidates = white_list ? m_peerlist.white() : m_peerlist.gray();
+  std::erase_if(candidates, [this](const PeerlistEntry& peer) { return is_peer_used(peer) || isWaiting(peer.adr) || isBanned(peer.adr.ip); });
 
-    if (rsp.node_data.peer_id == m_config.m_peer_id)  {
-		
-      logger(Logging::TRACE) 
-		<< context 
-		<< "Connection to self detected, dropping connection";
-		
+  for (int attempt = 0; attempt < 10 && !candidates.empty() && !m_stop; ++attempt) {
+    const size_t index = random_index(std::min<size_t>(candidates.size() - 1, 20));
+    const PeerlistEntry peer = candidates[index];
+    candidates.erase(candidates.begin() + index);
+    if (!is_peer_used(peer) && try_to_connect_and_handshake_with_new_peer(peer.adr)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool NodeServer::make_expected_connections_count(bool white_list, size_t expected_connections) {
+  while (get_outgoing_connections_count() < expected_connections) {
+    if (m_stop) {
       return false;
     }
-
-    logger(Logging::DEBUGGING) 
-		<< context 
-		<< "COMMAND_HANDSHAKE INVOKED OK";
-		
-    return true;
+    if (!make_new_connection_from_peerlist(white_list)) {
+      break;
+    }
+  }
+  return true;
 }
-// --------------------------------
 
-  
-  bool NodeServer::timedSync() {
-    COMMAND_TIMED_SYNC::request arg = boost::value_initialized<COMMAND_TIMED_SYNC::request>();
-    m_payload_handler.get_payload_sync_data(arg.payload_data);
-    auto cmdBuf = LevinProtocol::encode<COMMAND_TIMED_SYNC::request>(arg);
-
-    forEachConnection([&](P2pConnectionContext& conn) {
-      if (conn.peerId && 
-          (conn.m_state == CryptoNoteConnectionContext::state_normal || 
-           conn.m_state == CryptoNoteConnectionContext::state_idle)) {
-        conn.pushMessage(P2pMessage(P2pMessage::COMMAND, COMMAND_TIMED_SYNC::ID, cmdBuf));
-      }
-    });
-
-    return true;
-  }
-// --------------------------------
-bool NodeServer::handleTimedSyncResponse(const BinaryArray& in, P2pConnectionContext& context) {
-	COMMAND_TIMED_SYNC::response rsp;
-	
-	if (!LevinProtocol::decode<COMMAND_TIMED_SYNC::response>(in, rsp)) {
-		return false;
-	}
-
-	if (!handle_remote_peerlist(rsp.local_peerlist, rsp.local_time, context)) {
-		logger(Logging::TRACE) << context << "COMMAND_TIMED_SYNC: failed to handle_remote_peerlist(...), closing connection.";
-		return false;
-	}
-
-	if (!context.m_is_income) {
-		m_peerlist.set_peer_just_seen(context.peerId, context.m_remote_ip, context.m_remote_port);
-	}
-
-	if (!m_payload_handler.process_payload_sync_data(rsp.payload_data, context, false)) {
-		return false;
-	}
-
-	return true;
-}
-// --------------------------------
-void NodeServer::forEachConnection(std::function<void(P2pConnectionContext&)> action) {
-
-    // create copy of connection ids because the list can be changed during action
-    std::vector<boost::uuids::uuid> connectionIds;
-    connectionIds.reserve(m_connections.size());
-    for (const auto& c : m_connections) {
-      connectionIds.push_back(c.first);
-    }
-
-    for (const auto& connId : connectionIds) {
-      auto it = m_connections.find(connId);
-      if (it != m_connections.end()) {
-        action(it->second);
-      }
-    }
+bool NodeServer::connections_maker() {
+  if (!m_exclusive_peers.empty()) {
+    return connect_to_peerlist(m_exclusive_peers);
   }
 
-  // --------------------------------
- 
-  bool NodeServer::is_peer_used(const PeerlistEntry& peer) {
-    if(m_config.m_peer_id == peer.id)
-      return true; //dont make connections to ourself
-
-    for (const auto& kv : m_connections) {
-      const auto& cntxt = kv.second;
-      if(cntxt.peerId == peer.id || (!cntxt.m_is_income && peer.adr.ip == cntxt.m_remote_ip && peer.adr.port == cntxt.m_remote_port)) {
-        return true;
-      }
-    }
-    return false;
-  }
-  // --------------------------------
-
-  
-  bool NodeServer::is_addr_connected(const NetworkAddress& peer) {
-    for (const auto& conn : m_connections) {
-      if (!conn.second.m_is_income && peer.ip == conn.second.m_remote_ip && peer.port == conn.second.m_remote_port) {
-        return true;
-      }
-    }
+  if (!connect_to_peerlist(m_priority_peers)) {
     return false;
   }
 
+  const auto fromSeeds = [this](bool just_take_peerlist) {
+    const size_t start = m_seed_nodes.empty() ? 0 : Crypto::rand<size_t>() % m_seed_nodes.size();
+    for (size_t i = 0; i < m_seed_nodes.size() && !m_stop; ++i) {
+      const NetworkAddress& seed = m_seed_nodes[(start + i) % m_seed_nodes.size()];
+      if (!isWaiting(seed) && try_to_connect_and_handshake_with_new_peer(seed, just_take_peerlist)) {
+        logger(DEBUGGING) << (just_take_peerlist ? "The list of nodes is taken from the seed " : "Staying with the seed ") << seed;
+        return;
+      }
+    }
+  };
+  if (m_peerlist.get_white_peers_count() == 0) {
+    fromSeeds(true);
+  }
+
+  const size_t total = P2P_DEFAULT_CONNECTIONS_COUNT;
+  const size_t white = total * P2P_DEFAULT_WHITELIST_CONNECTIONS_PERCENT / 100;
+  if (!make_expected_connections_count(true, white) || !make_expected_connections_count(false, total) ||
+      !make_expected_connections_count(true, total)) {
+    return false;
+  }
+
+  // Nobody from the lists answers. A seed is an ordinary node too: stay with it, otherwise a live seed whose own list is
+  // out of date leaves a new node alone forever.
+  if (get_outgoing_connections_count() == 0) {
+    fromSeeds(false);
+  }
+  return true;
+}
+
 // --------------------------------
-bool NodeServer::try_to_connect_and_handshake_with_new_peer(const NetworkAddress& na, bool just_take_peerlist, uint64_t last_seen_stamp, bool white)  {
+// Whom not to talk to
+// --------------------------------
+void NodeServer::ban(const CryptoNoteConnectionContext& context, const char* reason) {
+  if (context.m_remote.ip.isLoopback() && !limits.banLoopback) {
+    return;
+  }
+  const auto now = Clock::now();
+  std::erase_if(m_bans, [now](const auto& item) { return item.second <= now; });
+  m_bans[context.m_remote.ip] = now + limits.ban;
+  logger(INFO, YELLOW) << context << "is not talked to for " << std::chrono::duration_cast<std::chrono::seconds>(limits.ban).count() << " s: " << reason;
+}
 
-    logger(DEBUGGING) 
-		<< "Connecting to " 
-		<< na 
-		<< " [white=" 
-		<< white 
-		<< ", last_seen: "
-        << (last_seen_stamp ? Common::timeIntervalToString(time(NULL) - last_seen_stamp) : "never") 
-		<< "]...";
+bool NodeServer::isBanned(const System::IpAddress& ip) {
+  const auto it = m_bans.find(ip);
+  return it != m_bans.end() && it->second > Clock::now();
+}
 
+std::string NodeServer::refuseIncoming(const System::IpAddress& ip) {
+  if (isBanned(ip)) {
+    return "it broke the protocol recently";
+  }
+  size_t incoming = 0;
+  size_t same = 0;
+  for (const auto& [id, connection] : m_connections) {
+    if (connection.m_is_income) {
+      ++incoming;
+      same += connection.m_remote.ip == ip;
+    }
+  }
+  if (incoming >= limits.incoming) {
+    return "too many connections";
+  }
+  return same >= limits.incomingFromAddress ? "too many connections from this address" : "";
+}
+
+// --------------------------------
+// Contexts
+// --------------------------------
+void NodeServer::acceptLoop() {
+  while (!m_stop) {
     try {
-		
-		System::TcpConnection connection;
+      P2pConnectionContext ctx(m_dispatcher, logger.getLogger(), m_listener.accept());
+      const auto [ip, port] = ctx.connection.getPeerAddressAndPort();
+      ctx.m_connection_id = ++m_lastConnectionId;
+      ctx.m_is_income = true;
+      ctx.m_started = time(nullptr);
+      ctx.m_remote = {ip, port};
 
-		try {
-			System::Context<System::TcpConnection> connectionContext(m_dispatcher, [&] {
-				System::TcpConnector connector(m_dispatcher);
-				return connector.connect(System::Ipv4Address(Common::ipAddressToString(na.ip)), static_cast<uint16_t>(na.port));
-			});
+      const std::string refusal = refuseIncoming(ip);
+      if (!refusal.empty()) {
+        logger(DEBUGGING) << ctx << "refused: " << refusal;
+        continue;
+      }
 
-			System::Context<> timeoutContext(m_dispatcher, [&] {
-				
-				System::Timer(m_dispatcher).sleep(std::chrono::milliseconds(m_config.m_net_config.connection_timeout));
-				interrupt_object(connectionContext);//z
-				
-				logger(DEBUGGING) 
-					<< "Connection to " 
-					<< na <<" timed out, interrupt it";
-			});
-
-			connection = std::move(connectionContext.get());
-		} catch (System::InterruptedException&) {
-
-			logger(DEBUGGING) 
-				<< "Connection timed out";
-				
-			return false;
-		}
-
-		P2pConnectionContext ctx(m_dispatcher, logger.getLogger(), std::move(connection));
-
-		ctx.m_connection_id = boost::uuids::random_generator()();
-		ctx.m_remote_ip = na.ip;
-		ctx.m_remote_port = na.port;
-		ctx.m_is_income = false;
-		ctx.m_started = time(nullptr);
-
-		try {
-			System::Context<bool> handshakeContext(m_dispatcher, [&] {
-				CryptoNote::LevinProtocol proto(ctx.connection);
-				return handshake(proto, ctx, just_take_peerlist);
-			});
-
-			System::Context<> timeoutContext(m_dispatcher, [&] {	
-				// Here we use connection_timeout * 3, one for this handshake, and two for back ping from peer.
-				System::Timer(m_dispatcher).sleep(std::chrono::milliseconds(m_config.m_net_config.connection_timeout * 3));
-
-				interrupt_object(handshakeContext);//z
-				
-				logger(DEBUGGING) 
-					<< "Handshake with " 
-					<< na 
-					<< " timed out, interrupt it";
-			});
-
-			if (!handshakeContext.get()) {
-				
-				logger(DEBUGGING) 
-					<< "Failed to HANDSHAKE with peer " 
-					<< na;
-					
-				return false;
-			}
-		} catch (System::InterruptedException&) {
-			
-			logger(DEBUGGING) 
-				<< "Handshake timed out";
-				
-			return false;
-		}
-
-		if (just_take_peerlist) {
-			
-			logger(Logging::DEBUGGING, Logging::BRIGHT_GREEN) 
-				<< ctx 
-				<< "CONNECTION HANDSHAKED OK AND CLOSED.";
-				
-			return true;
-		}
-
-		PeerlistEntry pe_local = boost::value_initialized<PeerlistEntry>();
-		pe_local.adr = na;
-		pe_local.id = ctx.peerId;
-		pe_local.last_seen = time(nullptr);
-		m_peerlist.append_with_peer_white(pe_local);
-
-		if (m_stop) {
-			throw System::InterruptedException();
-		}
-
-		auto iter = m_connections.emplace(ctx.m_connection_id, std::move(ctx)).first;
-		const boost::uuids::uuid& connectionId = iter->first;
-		P2pConnectionContext& connectionContext = iter->second;
-
-		m_workingContextGroup.spawn(std::bind(&NodeServer::connectionHandler, this, std::cref(connectionId), std::ref(connectionContext)));
-
-		return true;
-		
-    } catch (System::InterruptedException&) {
-		
-		logger(DEBUGGING) 
-			<< "Connection process interrupted";
-		throw;
+      const net_connection_id id = ctx.m_connection_id;
+      P2pConnectionContext& stored = m_connections.emplace(id, std::move(ctx)).first->second;
+      m_workingContextGroup.spawn([this, id, &stored] { connectionHandler(id, stored); });
+    } catch (const System::InterruptedException&) {
+      break;
     } catch (const std::exception& e) {
-		
-		logger(DEBUGGING) 
-			<< "Connection to " 
-			<< na 
-			<< " failed: " 
-			<< e.what();
-    }
-
-    return false;
-}
-// --------------------------------
-bool NodeServer::make_new_connection_from_peerlist(bool use_white_list)
-{
-  
-	size_t local_peers_count = use_white_list ? m_peerlist.get_white_peers_count():m_peerlist.get_gray_peers_count();
-	
-	if(!local_peers_count) return false;//no peers
-
-	size_t max_random_index = std::min<uint64_t>(local_peers_count -1, 20);
-
-	std::set<size_t> tried_peers;
-
-	size_t try_count = 0;
-	size_t rand_count = 0;
-	
-	while(rand_count < (max_random_index+1)*3 &&  try_count < 10 && !m_stop) {
-		
-		++rand_count;
-		
-		size_t random_index = get_random_index_with_fixed_probability(max_random_index);
-		
-		if (!(random_index < local_peers_count)) { 
-		
-			logger(ERROR, BRIGHT_RED) 
-				<< "random_starter_index < peers_local.size() failed!!";
-				
-			return false; 
-		}
-
-		if(tried_peers.count(random_index)) continue;
-
-		tried_peers.insert(random_index);
-		
-		PeerlistEntry pe = boost::value_initialized<PeerlistEntry>();
-		
-		bool r = use_white_list ? m_peerlist.get_white_peer_by_index(pe, random_index):m_peerlist.get_gray_peer_by_index(pe, random_index);
-		
-		if (!(r)) { 
-		
-			logger(ERROR, BRIGHT_RED) 
-				<< "Failed to get random peer from peerlist(white:" 
-				<< use_white_list 
-				<< ")"; 
-				
-			return false; 
-		}
-
-		++try_count;
-
-		if(is_peer_used(pe)) continue;
-
-		logger(DEBUGGING) 
-			<< "Selected peer: " 
-			<< pe.id 
-			<< " " 
-			<< pe.adr 
-			<< " [white=" 
-			<< use_white_list
-			<< "] last_seen: " 
-			<< (pe.last_seen ? Common::timeIntervalToString(time(NULL) - pe.last_seen) : "never");
-
-		if(!try_to_connect_and_handshake_with_new_peer(pe.adr, false, pe.last_seen, use_white_list)) continue;
-
-		return true;
-	}
-return false;
-}
-// --------------------------------
-  
-  bool NodeServer::connections_maker()
-  {
-    if (!connect_to_peerlist(m_exclusive_peers)) {
-      return false;
-    }
-
-    if (!m_exclusive_peers.empty()) {
-      return true;
-    }
-
-    if(!m_peerlist.get_white_peers_count() && m_seed_nodes.size()) {
-      size_t try_count = 0;
-      size_t current_index = Crypto::rand<size_t>() % m_seed_nodes.size();
-      
-      while(true) {
-        if(try_to_connect_and_handshake_with_new_peer(m_seed_nodes[current_index], true))
-          break;
-
-        if(++try_count > m_seed_nodes.size()) {
-//          logger(ERROR) << "Failed to connect to any of seed peers, continuing without seeds";
-          logger(DEBUGGING) << "Failed to connect to any of seed peers, continuing without seeds";
-          break;
-        }
-        if(++current_index >= m_seed_nodes.size())
-          current_index = 0;
-      }
-    }
-
-    if (!connect_to_peerlist(m_priority_peers)) return false;
-
-    size_t expected_white_connections = (m_config.m_net_config.connections_count * CryptoNote::P2P_DEFAULT_WHITELIST_CONNECTIONS_PERCENT) / 100;
-
-    size_t conn_count = get_outgoing_connections_count();
-    if(conn_count < m_config.m_net_config.connections_count)
-    {
-      if(conn_count < expected_white_connections)
-      {
-        //start from white list
-        if(!make_expected_connections_count(true, expected_white_connections))
-          return false;
-        //and then do grey list
-        if(!make_expected_connections_count(false, m_config.m_net_config.connections_count))
-          return false;
-      }else
-      {
-        //start from grey list
-        if(!make_expected_connections_count(false, m_config.m_net_config.connections_count))
-          return false;
-        //and then do white list
-        if(!make_expected_connections_count(true, m_config.m_net_config.connections_count))
-          return false;
-      }
-    }
-
-    // Nobody from the lists answers. A seed is an ordinary node too: stay with it, otherwise a live seed whose own list
-    // is out of date leaves a new node alone forever.
-    if (!m_seed_nodes.empty() && get_outgoing_connections_count() == 0) {
-      const size_t start = Crypto::rand<size_t>() % m_seed_nodes.size();
-      for (size_t i = 0; i < m_seed_nodes.size() && !m_stop; ++i) {
-        const NetworkAddress& seed = m_seed_nodes[(start + i) % m_seed_nodes.size()];
-        if (try_to_connect_and_handshake_with_new_peer(seed)) {
-          logger(INFO) << "No other nodes yet, staying with the seed " << seed;
-          break;
-        }
-      }
-    }
-
-    return true;
-  }
-  // --------------------------------
-
-  
-  bool NodeServer::make_expected_connections_count(bool white_list, size_t expected_connections)
-  {
-    size_t conn_count = get_outgoing_connections_count();
-    //add new connections from white peers
-    while(conn_count < expected_connections)
-    {
-      if(m_stopEvent.get())
-        return false;
-
-      if(!make_new_connection_from_peerlist(white_list))
-        break;
-      conn_count = get_outgoing_connections_count();
-    }
-    return true;
-  }
-
-  // --------------------------------
-
-  size_t NodeServer::get_outgoing_connections_count() {
-    size_t count = 0;
-    for (const auto& cntxt : m_connections) {
-      if (!cntxt.second.m_is_income)
-        ++count;
-    }
-    return count;
-  }
-
-  // --------------------------------
-
-  bool NodeServer::idle_worker() {
-    try {
-      m_connections_maker_interval.call(std::bind(&NodeServer::connections_maker, this));
-      m_peerlist_store_interval.call(std::bind(&NodeServer::store_config, this));
-    } catch (std::exception& e) {
-      logger(DEBUGGING) << "exception in idle_worker: " << e.what();
-    }
-    return true;
-  }
-
-	// --------------------------------
-	bool NodeServer::fix_time_delta(std::list<PeerlistEntry>& local_peerlist, time_t local_time, int64_t& delta){
-		//fix time delta
-		time_t now = 0;
-		time(&now);
-		delta = now - local_time;
-
-		BOOST_FOREACH(PeerlistEntry& be, local_peerlist){
-			if(be.last_seen > uint64_t(local_time)){
-				logger(TRACE) << "FOUND FUTURE peerlist for entry " << be.adr << " last_seen: " << be.last_seen << ", local_time(on remote node):" << local_time;
-				return false;
-			}
-			be.last_seen += delta;
-		}
-		return true;
-	}
-	// --------------------------------
-	bool NodeServer::handle_remote_peerlist(const std::list<PeerlistEntry>& peerlist, time_t local_time, const CryptoNoteConnectionContext& context){
-		int64_t delta = 0;
-		std::list<PeerlistEntry> peerlist_ = peerlist;
-		
-		if(!fix_time_delta(peerlist_, local_time, delta))
-			return false;
-		
-		logger(Logging::TRACE) << context << "REMOTE PEERLIST: TIME_DELTA: " << delta << ", remote peerlist size=" << peerlist_.size();
-		logger(Logging::TRACE) << context << "REMOTE PEERLIST: \n" <<  print_peerlist_to_string(peerlist_);
-		
-		return m_peerlist.merge_peerlist(peerlist_);
-	}
-	// --------------------------------
-	bool NodeServer::get_local_node_data(basic_node_data& node_data){
-		node_data.version = P2PProtocolVersion::CURRENT;
-
-		time_t local_time;
-		time(&local_time);
-		node_data.local_time = local_time;
-
-		node_data.peer_id = m_config.m_peer_id;
-
-		if(!m_hide_my_port)
-		  node_data.my_port = m_external_port ? m_external_port : m_listeningPort;
-		else 
-		  node_data.my_port = 0;
-
-		node_data.network_id = m_network_id;
-		return true;
-	}
-	// --------------------------------
-
-#ifdef ALLOW_DEBUG_COMMANDS
-
-  bool NodeServer::check_trust(const proof_of_trust &tr) {
-    uint64_t local_time = time(NULL);
-    uint64_t time_delta = local_time > tr.time ? local_time - tr.time : tr.time - local_time;
-
-    if (time_delta > 24 * 60 * 60) {
-      logger(ERROR) << "check_trust failed to check time conditions, local_time=" << local_time << ", proof_time=" << tr.time;
-      return false;
-    }
-
-    if (m_last_stat_request_time >= tr.time) {
-      logger(ERROR) << "check_trust failed to check time conditions, last_stat_request_time=" << m_last_stat_request_time << ", proof_time=" << tr.time;
-      return false;
-    }
-
-    if (m_config.m_peer_id != tr.peer_id) {
-      logger(ERROR) << "check_trust failed: peer_id mismatch (passed " << tr.peer_id << ", expected " << m_config.m_peer_id << ")";
-      return false;
-    }
-
-    Crypto::PublicKey pk;
-    Common::podFromHex(CryptoNote::P2P_STAT_TRUSTED_PUB_KEY, pk);
-    Crypto::Hash h = get_proof_of_trust_hash(tr);
-    if (!Crypto::check_signature(h, pk, tr.sign)) {
-      logger(ERROR) << "check_trust failed: sign check failed";
-      return false;
-    }
-
-    //update last request time
-    m_last_stat_request_time = tr.time;
-    return true;
-  }
-  // --------------------------------
-
-  
-  int NodeServer::handle_get_stat_info(int command, COMMAND_REQUEST_STAT_INFO::request& arg, COMMAND_REQUEST_STAT_INFO::response& rsp, P2pConnectionContext& context)
-  {
-    if(!check_trust(arg.tr)) {
-      context.m_state = CryptoNoteConnectionContext::state_shutdown;
-      return 1;
-    }
-    rsp.connections_count = get_connections_count();
-    rsp.incoming_connections_count = rsp.connections_count - get_outgoing_connections_count();
-    rsp.version = PROJECT_VERSION_LONG;
-    rsp.os_version = Tools::get_os_version_string();
-    m_payload_handler.get_stat_info(rsp.payload_info);
-    return 1;
-  }
-  // --------------------------------
-
-  
-  int NodeServer::handle_get_network_state(int command, COMMAND_REQUEST_NETWORK_STATE::request& arg, COMMAND_REQUEST_NETWORK_STATE::response& rsp, P2pConnectionContext& context)
-  {
-    if(!check_trust(arg.tr)) {
-      context.m_state = CryptoNoteConnectionContext::state_shutdown;
-      return 1;
-    }
-
-    for (const auto& cntxt : m_connections) {
-      connection_entry ce;
-      ce.adr.ip = cntxt.second.m_remote_ip;
-      ce.adr.port = cntxt.second.m_remote_port;
-      ce.id = cntxt.second.peerId;
-      ce.is_income = cntxt.second.m_is_income;
-      rsp.connections_list.push_back(ce);
-    }
-
-    m_peerlist.get_peerlist_full(rsp.local_peerlist_gray, rsp.local_peerlist_white);
-    rsp.my_id = m_config.m_peer_id;
-    rsp.local_time = time(NULL);
-    return 1;
-  }
-  // --------------------------------
-
-  
-  int NodeServer::handle_get_peer_id(int command, COMMAND_REQUEST_PEER_ID::request& arg, COMMAND_REQUEST_PEER_ID::response& rsp, P2pConnectionContext& context)
-  {
-    rsp.my_id = m_config.m_peer_id;
-    return 1;
-  }
-#endif
-  
-  // --------------------------------
-
-  
-  void NodeServer::relay_notify_to_all(int command, const BinaryArray& data_buff, const net_connection_id* excludeConnection) {
-    net_connection_id excludeId = excludeConnection ? *excludeConnection : boost::value_initialized<net_connection_id>();
-
-    forEachConnection([&](P2pConnectionContext& conn) {
-      if (conn.peerId && conn.m_connection_id != excludeId &&
-          (conn.m_state == CryptoNoteConnectionContext::state_normal ||
-           conn.m_state == CryptoNoteConnectionContext::state_synchronizing)) {
-        conn.pushMessage(P2pMessage(P2pMessage::NOTIFY, command, data_buff));
-      }
-    });
-  }
- 
-  // --------------------------------
-
-  bool NodeServer::invoke_notify_to_peer(int command, const BinaryArray& buffer, const CryptoNoteConnectionContext& context) {
-    auto it = m_connections.find(context.m_connection_id);
-    if (it == m_connections.end()) {
-      return false;
-    }
-
-    it->second.pushMessage(P2pMessage(P2pMessage::NOTIFY, command, buffer));
-
-    return true;
-  }
-
-  // --------------------------------
-
-  bool NodeServer::try_ping(basic_node_data& node_data, P2pConnectionContext& context) {
-    if(!node_data.my_port) {
-      return false;
-    }
-
-    uint32_t actual_ip =  context.m_remote_ip;
-    if(!m_peerlist.is_ip_allowed(actual_ip)) {
-      return false;
-    }
-
-    auto ip = Common::ipAddressToString(actual_ip);
-    auto port = node_data.my_port;
-    auto peerId = node_data.peer_id;
-
-    try {
-      COMMAND_PING::request req;
-      COMMAND_PING::response rsp;
-      System::Context<> pingContext(m_dispatcher, [&] {
-        System::TcpConnector connector(m_dispatcher);
-        auto connection = connector.connect(System::Ipv4Address(ip), static_cast<uint16_t>(port));
-        LevinProtocol(connection).invoke(COMMAND_PING::ID, req, rsp);
-      });
-
-      System::Context<> timeoutContext(m_dispatcher, [&] {
-        System::Timer(m_dispatcher).sleep(std::chrono::milliseconds(m_config.m_net_config.connection_timeout * 2));
-        logger(DEBUGGING) << context << "Back ping timed out" << ip << ":" << port;
-
-		interrupt_object(pingContext);//z
-      });
-
-      pingContext.get();
-
-      if (rsp.status != PING_OK_RESPONSE_STATUS_TEXT || peerId != rsp.peer_id) {
-        logger(DEBUGGING) << context << "Back ping invoke wrong response \"" << rsp.status << "\" from" << ip
-                                   << ":" << port << ", hsh_peer_id=" << peerId << ", rsp.peer_id=" << rsp.peer_id;
-        return false;
-      }
-    } catch (std::exception& e) {
-      logger(DEBUGGING) << context << "Back ping connection to " << ip << ":" << port << " failed: " << e.what();
-      return false;
-    }
-
-    return true;
-  }
-
-  // --------------------------------
- 
-  int NodeServer::handle_timed_sync(int command, COMMAND_TIMED_SYNC::request& arg, COMMAND_TIMED_SYNC::response& rsp, P2pConnectionContext& context)
-  {
-    if(!m_payload_handler.process_payload_sync_data(arg.payload_data, context, false)) {
-      logger(Logging::ERROR) << context << "Failed to process_payload_sync_data(), dropping connection";
-      context.m_state = CryptoNoteConnectionContext::state_shutdown;
-      return 1;
-    }
-
-    //fill response
-    rsp.local_time = time(NULL);
-    m_peerlist.get_peerlist_head(rsp.local_peerlist);
-    m_payload_handler.get_payload_sync_data(rsp.payload_data);
-    logger(Logging::TRACE) << context << "COMMAND_TIMED_SYNC";
-    return 1;
-  }
-  // --------------------------------
-
-  
-  int NodeServer::handle_handshake(int command, COMMAND_HANDSHAKE::request& arg, COMMAND_HANDSHAKE::response& rsp, P2pConnectionContext& context)
-  {
-    context.version = arg.node_data.version;
-
-    if (arg.node_data.network_id != m_network_id) {
-      logger(Logging::DEBUGGING) 
-		<< context 
-		<< "WRONG NETWORK AGENT CONNECTED! id=" 
-		<< arg.node_data.network_id;
-		
-      context.m_state = CryptoNoteConnectionContext::state_shutdown;
-      return 1;
-    }
-
-    if(!context.m_is_income) {
-      logger(Logging::ERROR) << context << "COMMAND_HANDSHAKE came not from incoming connection";
-      context.m_state = CryptoNoteConnectionContext::state_shutdown;
-      return 1;
-    }
-
-    if(context.peerId) {
-      logger(Logging::ERROR) << context << "COMMAND_HANDSHAKE came, but seems that connection already have associated peer_id (double COMMAND_HANDSHAKE?)";
-      context.m_state = CryptoNoteConnectionContext::state_shutdown;
-      return 1;
-    }
-
-    if(!m_payload_handler.process_payload_sync_data(arg.payload_data, context, true))  {
-      logger(Logging::ERROR) << context << "COMMAND_HANDSHAKE came, but process_payload_sync_data returned false, dropping connection.";
-      context.m_state = CryptoNoteConnectionContext::state_shutdown;
-      return 1;
-    }
-    //associate peer_id with this connection
-    context.peerId = arg.node_data.peer_id;
-
-    if(arg.node_data.peer_id != m_config.m_peer_id && arg.node_data.my_port) {
-      PeerIdType peer_id_l = arg.node_data.peer_id;
-      uint32_t port_l = arg.node_data.my_port;
-
-      if (try_ping(arg.node_data, context)) {
-          //called only(!) if success pinged, update local peerlist
-          PeerlistEntry pe;
-          pe.adr.ip = context.m_remote_ip;
-          pe.adr.port = port_l;
-          pe.last_seen = time(nullptr);
-          pe.id = peer_id_l;
-          m_peerlist.append_with_peer_white(pe);
-
-          logger(Logging::TRACE) << context << "BACK PING SUCCESS, " << Common::ipAddressToString(context.m_remote_ip) << ":" << port_l << " added to whitelist";
-      }
-    }
-
-    //fill response
-    m_peerlist.get_peerlist_head(rsp.local_peerlist);
-    get_local_node_data(rsp.node_data);
-    m_payload_handler.get_payload_sync_data(rsp.payload_data);
-
-    logger(Logging::DEBUGGING, Logging::BRIGHT_GREEN) << "COMMAND_HANDSHAKE";
-    return 1;
-  }
-  // --------------------------------
-
-  
-  int NodeServer::handle_ping(int command, COMMAND_PING::request& arg, COMMAND_PING::response& rsp, P2pConnectionContext& context)
-  {
-    logger(Logging::TRACE) << context << "COMMAND_PING";
-    rsp.status = PING_OK_RESPONSE_STATUS_TEXT;
-    rsp.peer_id = m_config.m_peer_id;
-    return 1;
-  }
-// --------------------------------
-
-  bool NodeServer::log_peerlist()
-  {
-    std::list<PeerlistEntry> pl_wite;
-    std::list<PeerlistEntry> pl_gray;
-	
-    m_peerlist.get_peerlist_full(pl_gray, pl_wite);
-	
-    std::cout
-		<< ENDL 
-		<< green
-		<< "Peerlist white:" 
-		<< grey
-		<< ENDL 
-		<< print_peerlist_to_string(pl_wite)
-		<< ENDL;
-		
-    std::cout
-		<< ENDL 
-		<< khaki
-		<< "Peerlist gray:" 
-		<< grey
-		<< ENDL 
-		<< print_peerlist_to_string(pl_gray)
-		<< ENDL;
-
-    return true;
-  }
-// --------------------------------
-bool NodeServer::log_alive(){
-	std::list<PeerlistEntry> pl_wite;
-	std::list<PeerlistEntry> pl_gray;
-
-	m_peerlist.get_peerlist_full(pl_gray, pl_wite);
-	
-    std::cout
-		<< ENDL 
-		<< lime
-		<< "Active peers:" 
-		<< ENDL 
-		<< green
-		<< ENDL 
-		<< print_peerlist_to_string(pl_wite)
-		<< grey
-		<< ENDL;
-	return true;
-}
-// --------------------------------
-bool NodeServer::log_connections() {
-    std::cout
-		<< ENDL 
-		<< lime
-		<< "Connections:" 
-		<< ENDL 
-		<< green
-		<< ENDL 
-		<< print_connections_container()
-		<< grey
-		<< ENDL;
-
-	return true;
-}
-// --------------------------------
-std::string NodeServer::print_connections_container() {
-
-	std::stringstream ss;
-
-	for (const auto& cntxt : m_connections) {
-		ss 
-			<< Common::ipAddressToString(cntxt.second.m_remote_ip) 
-			<< ":" 
-			<< cntxt.second.m_remote_port
-			<< " \t\tpeer_id " 
-			<< cntxt.second.peerId
-			<< " \t\tconn_id " 
-			<< cntxt.second.m_connection_id 
-			<< (cntxt.second.m_is_income ? " INC" : " OUT")
-			<< std::endl;
-	}
-
-	return ss.str();
-}
-// --------------------------------
-void NodeServer::on_connection_new(P2pConnectionContext& context)
-  {
-    logger(TRACE) << context << "NEW CONNECTION";
-    m_payload_handler.onConnectionOpened(context);
-  }
-// --------------------------------
-void NodeServer::on_connection_close(P2pConnectionContext& context)
-  {
-    logger(TRACE) << context << "CLOSE CONNECTION";
-    m_payload_handler.onConnectionClosed(context);
-  }
-  
-  bool NodeServer::is_priority_node(const NetworkAddress& na)
-  {
-    return 
-      (std::find(m_priority_peers.begin(), m_priority_peers.end(), na) != m_priority_peers.end()) || 
-      (std::find(m_exclusive_peers.begin(), m_exclusive_peers.end(), na) != m_exclusive_peers.end());
-  }
-
-  bool NodeServer::connect_to_peerlist(const std::vector<NetworkAddress>& peers)
-  {
-    for(const auto& na: peers) {
-      if (!is_addr_connected(na)) {
-        try_to_connect_and_handshake_with_new_peer(na);
-      }
-    }
-
-    return true;
-  }
-
-  bool NodeServer::parse_peers_and_add_to_container(const boost::program_options::variables_map& vm, 
-    const command_line::arg_descriptor<std::vector<std::string> > & arg, std::vector<NetworkAddress>& container)
-  {
-    std::vector<std::string> perrs = command_line::get_arg(vm, arg);
-
-    for(const std::string& pr_str: perrs) {
-      NetworkAddress na;
-      if (!parse_peer_from_string(na, pr_str)) { 
-        logger(ERROR, BRIGHT_RED) << "Failed to parse address from string: " << pr_str; 
-        return false; 
-      }
-      container.push_back(na);
-    }
-
-    return true;
-  }
-
-  void NodeServer::acceptLoop() {
-    for (;;) {
+      logger(DEBUGGING) << "Exception in acceptLoop: " << e.what();
       try {
-        P2pConnectionContext ctx(m_dispatcher, logger.getLogger(), m_listener.accept());
-        ctx.m_connection_id = boost::uuids::random_generator()();
-        ctx.m_is_income = true;
-        ctx.m_started = time(nullptr);
-
-        auto addressAndPort = ctx.connection.getPeerAddressAndPort();
-        ctx.m_remote_ip = hostToNetwork(addressAndPort.first.getValue());
-        ctx.m_remote_port = addressAndPort.second;
-
-        auto iter = m_connections.emplace(ctx.m_connection_id, std::move(ctx)).first;
-        const boost::uuids::uuid& connectionId = iter->first;
-        P2pConnectionContext& connection = iter->second;
-
-        m_workingContextGroup.spawn(std::bind(&NodeServer::connectionHandler, this, std::cref(connectionId), std::ref(connection)));
-      } catch (System::InterruptedException&) {
-        logger(DEBUGGING) << "acceptLoop() is interrupted";
+        // Out of sockets, for example. Without a pause this loop would take the whole thread.
+        System::Timer(m_dispatcher).sleep(std::chrono::milliseconds(200));
+      } catch (const System::InterruptedException&) {
         break;
+      }
+    }
+  }
+  logger(DEBUGGING) << "acceptLoop finished";
+}
+
+void NodeServer::onIdle() {
+  try {
+    while (!m_stop) {
+      try {
+        m_connections_maker_interval.call([this] { return connections_maker(); });
+        m_peerlist_store_interval.call([this] { return store_config(); });
+      } catch (const System::InterruptedException&) {
+        throw;
       } catch (const std::exception& e) {
-        logger(DEBUGGING) << "Exception in acceptLoop: " << e.what();
+        logger(DEBUGGING) << "exception in connections_maker: " << e.what();
       }
+      m_payload_handler.on_idle();
+      m_idleTimer.sleep(std::chrono::seconds(1));
     }
-
-    logger(DEBUGGING) << "acceptLoop finished";
+  } catch (const System::InterruptedException&) {
+  } catch (const std::exception& e) {
+    logger(ERROR) << "Exception in onIdle: " << e.what();
   }
+  logger(DEBUGGING) << "onIdle finished";
+}
 
-  void NodeServer::onIdle() {
-    logger(DEBUGGING) << "onIdle started";
-
-    try {
-      while (!m_stop) {
-        idle_worker();
-        m_payload_handler.on_idle();
-        m_idleTimer.sleep(std::chrono::seconds(1));
-      }
-    } catch (System::InterruptedException&) {
-      logger(DEBUGGING) << "onIdle() is interrupted";
-    } catch (std::exception& e) {
-      logger(DEBUGGING) << "Exception in onIdle: " << e.what();
-    }
-
-    logger(DEBUGGING) << "onIdle finished";
-  }
-
-  void NodeServer::timeoutLoop() {
-    try {
-      while (!m_stop) {
-        m_timeoutTimer.sleep(std::chrono::seconds(10));
-        auto now = P2pConnectionContext::Clock::now();
-
-        for (auto& kv : m_connections) {
-          auto& ctx = kv.second;
-          if (ctx.writeDuration(now) > P2P_DEFAULT_INVOKE_TIMEOUT) {
-            logger(DEBUGGING) << ctx << "write operation timed out, stopping connection";
-
-			interrupt_object(ctx);//z
-          }
+void NodeServer::timeoutLoop() {
+  try {
+    while (!m_stop) {
+      m_timeoutTimer.sleep(limits.checkInterval);
+      const auto now = Clock::now();
+      for (auto& [id, ctx] : m_connections) {
+        const char* reason = nullptr;
+        if (ctx.writeDuration(now) > std::chrono::milliseconds(P2P_DEFAULT_INVOKE_TIMEOUT)) {
+          reason = "it does not read what we send";
+        } else if (ctx.m_is_income && ctx.m_state == CryptoNoteConnectionContext::state_befor_handshake) {
+          reason = now - ctx.opened > limits.handshake ? "no handshake" : nullptr;
+        } else if (!ctx.handling && now - ctx.lastData > limits.silence) {
+          reason = "silence";
+        } else if (!ctx.handling && ctx.m_state == CryptoNoteConnectionContext::state_synchronizing && now - ctx.lastData > limits.syncSilence) {
+          reason = "the blocks we have asked for do not come";
+        }
+        if (reason != nullptr) {
+          logger(DEBUGGING) << ctx << "closing: " << reason;
+          interrupt_object(ctx);
         }
       }
-    } catch (System::InterruptedException&) {
-      logger(DEBUGGING) << "timeoutLoop() is interrupted";
-    } catch (std::exception& e) {
-      logger(DEBUGGING) << "Exception in timeoutLoop: " << e.what();
+    }
+  } catch (const System::InterruptedException&) {
+  } catch (const std::exception& e) {
+    logger(ERROR) << "Exception in timeoutLoop: " << e.what();
+  }
+}
+
+void NodeServer::timedSyncLoop() {
+  try {
+    for (;;) {
+      m_timedSyncTimer.sleep(std::chrono::seconds(P2P_DEFAULT_HANDSHAKE_INTERVAL));
+      timedSync();
+    }
+  } catch (const System::InterruptedException&) {
+  } catch (const std::exception& e) {
+    logger(ERROR) << "Exception in timedSyncLoop: " << e.what();
+  }
+}
+
+void NodeServer::talk(P2pConnectionContext& ctx) {
+  LevinProtocol proto(ctx.connection, [&ctx](uint32_t command) {
+    return messageLimit(command, ctx.m_state != CryptoNoteConnectionContext::state_befor_handshake);
+  });
+  proto.onData([&ctx] { ctx.lastData = Clock::now(); });
+
+  while (ctx.m_state != CryptoNoteConnectionContext::state_shutdown) {
+    if (ctx.m_state == CryptoNoteConnectionContext::state_sync_required) {
+      ctx.m_state = CryptoNoteConnectionContext::state_synchronizing;
+      ctx.lastData = Clock::now();
+      m_payload_handler.start_sync(ctx);
+    } else if (ctx.m_state == CryptoNoteConnectionContext::state_pool_sync_required) {
+      ctx.m_state = CryptoNoteConnectionContext::state_normal;
+      m_payload_handler.requestMissingPoolTransactions(ctx);
+    }
+
+    LevinProtocol::Command cmd;
+    if (!proto.readCommand(cmd)) {
+      break;
+    }
+
+    ctx.handling = true;
+    BinaryArray response;
+    bool handled = false;
+    int retcode = handleCommand(cmd, response, ctx, handled);
+    ctx.handling = false;
+    ctx.lastData = Clock::now();
+
+    if (cmd.needReply()) {
+      if (!handled) {
+        retcode = static_cast<int32_t>(LevinError::ERROR_CONNECTION_HANDLER_NOT_DEFINED);
+        response.clear();
+      }
+      ctx.pushMessage({P2pMessage::REPLY, cmd.command, std::move(response), retcode});
     }
   }
+}
 
-  void NodeServer::timedSyncLoop() {
-    try {
-      for (;;) {
-        m_timedSyncTimer.sleep(std::chrono::seconds(P2P_DEFAULT_HANDSHAKE_INTERVAL));
-        timedSync();
-      }
-    } catch (System::InterruptedException&) {
-      logger(DEBUGGING) << "timedSyncLoop() is interrupted";
-    } catch (std::exception& e) {
-      logger(DEBUGGING) << "Exception in timedSyncLoop: " << e.what();
-    }
-
-    logger(DEBUGGING) << "timedSyncLoop finished";
-  }
-
-  void NodeServer::connectionHandler(const boost::uuids::uuid& connectionId, P2pConnectionContext& ctx) {
-    // This inner context is necessary in order to stop connection handler at any moment
-    System::Context<> context(m_dispatcher, [this, &connectionId, &ctx] {
-      System::Context<> writeContext(m_dispatcher, std::bind(&NodeServer::writeHandler, this, std::ref(ctx)));
-
-      try {
-        on_connection_new(ctx);
-
-        LevinProtocol proto(ctx.connection);
-        LevinProtocol::Command cmd;
-
-        for (;;) {
-          if (ctx.m_state == CryptoNoteConnectionContext::state_sync_required) {
-            ctx.m_state = CryptoNoteConnectionContext::state_synchronizing;
-            m_payload_handler.start_sync(ctx);
-          } else if (ctx.m_state == CryptoNoteConnectionContext::state_pool_sync_required) {
-            ctx.m_state = CryptoNoteConnectionContext::state_normal;
-            m_payload_handler.requestMissingPoolTransactions(ctx);
-          }
-
-          if (!proto.readCommand(cmd)) {
-            break;
-          }
-
-          BinaryArray response;
-          bool handled = false;
-          auto retcode = handleCommand(cmd, response, ctx, handled);
-
-          // send response
-          if (cmd.needReply()) {
-            if (!handled) {
-              retcode = static_cast<int32_t>(LevinError::ERROR_CONNECTION_HANDLER_NOT_DEFINED);
-              response.clear();
-            }
-
-            ctx.pushMessage(P2pMessage(P2pMessage::REPLY, cmd.command, std::move(response), retcode));
-          }
-
-          if (ctx.m_state == CryptoNoteConnectionContext::state_shutdown) {
-            break;
-          }
-        }
-      } catch (System::InterruptedException&) {
-        logger(DEBUGGING) << ctx << "connectionHandler() inner context is interrupted";
-      } catch (std::exception& e) {
-        logger(DEBUGGING) << ctx << "Exception in connectionHandler: " << e.what();
-      }
-
-      interrupt_object(ctx);//z
-	  interrupt_object(writeContext);//z
-      writeContext.get();
-
-      on_connection_close(ctx);
-      m_connections.erase(connectionId);
-    });
-
-    ctx.context = &context;
+void NodeServer::connectionHandler(net_connection_id connectionId, P2pConnectionContext& ctx) {
+  // This inner context is necessary in order to stop connection handler at any moment
+  System::Context<> context(m_dispatcher, [this, connectionId, &ctx] {
+    System::Context<> writeContext(m_dispatcher, [this, &ctx] { writeHandler(ctx); });
+    std::string violation;
 
     try {
-      context.get();
-    } catch (System::InterruptedException&) {
-      logger(DEBUGGING) << "connectionHandler() is interrupted";
+      m_payload_handler.onConnectionOpened(ctx);
+      talk(ctx);
+    } catch (const System::InterruptedException&) {
+      logger(DEBUGGING) << ctx << "connection is interrupted";
+    } catch (const ProtocolViolation& e) {
+      violation = e.what();
+    } catch (const std::exception& e) {
+      logger(DEBUGGING) << ctx << "Exception in connectionHandler: " << e.what();
     }
+
+    if (!violation.empty() || ctx.m_misbehaved) {
+      ban(ctx, violation.empty() ? "wrong data" : violation.c_str());
+    }
+
+    interrupt_object(ctx);
+    interrupt_object(writeContext);
+    writeContext.get();
+
+    m_payload_handler.onConnectionClosed(ctx);
+    logger(DEBUGGING) << ctx << "closed";
+    m_connections.erase(connectionId);
+  });
+
+  ctx.context = &context;
+  try {
+    context.get();
+  } catch (const System::InterruptedException&) {
+    logger(DEBUGGING) << "connectionHandler() is interrupted";
   }
-// --------------------------------
+}
+
 void NodeServer::writeHandler(P2pConnectionContext& ctx) {
-
-	logger(DEBUGGING) 
-		<< ctx 
-		<< "writeHandler started";
-
-	try {
-		LevinProtocol proto(ctx.connection);
-
-		for (;;) {
-			
-			auto msgs = ctx.popBuffer();
-			
-			if (msgs.empty()) {
-				break;
-			}
-
-			for (const auto& msg : msgs) {
-				
-				logger(TRACE) 
-					<< ctx 
-					<< "MSG " 
-					<< msg.type 
-					<< ':' 
-					<< msg.command;
-					
-				switch (msg.type) {
-					case P2pMessage::COMMAND:
-						proto.sendMessage(msg.command, msg.buffer, true);
-						break;
-					case P2pMessage::NOTIFY:
-						proto.sendMessage(msg.command, msg.buffer, false);
-						break;
-					case P2pMessage::REPLY:
-						proto.sendReply(msg.command, msg.buffer, msg.returnCode);
-						break;
-					default:
-						assert(false);
-				}
-			}
-		}
-	} catch (System::InterruptedException&) {
-		// connection stopped
-		logger(DEBUGGING) 
-			<< ctx 
-			<< "writeHandler() is interrupted";
-			
-	} catch (std::exception& e) {
-		logger(DEBUGGING) 
-			<< ctx 
-			<< "error during write: " 
-			<< e.what();
-			
-		interrupt_object(ctx); // stop connection on write error
-	}
-
-	logger(DEBUGGING) 
-		<< ctx 
-		<< "writeHandler finished";
-}
-// --------------------------------
-    template<typename T> void NodeServer::interrupt_object(T &obj){
-        try
-        {
-            obj.interrupt();
+  try {
+    LevinProtocol proto(ctx.connection, [](uint32_t) { return 0; });
+    for (;;) {
+      const auto messages = ctx.popBuffer();
+      if (messages.empty()) {
+        break;
+      }
+      for (const P2pMessage& message : messages) {
+        logger(TRACE) << ctx << "MSG " << message.type << ':' << message.command;
+        if (message.type == P2pMessage::REPLY) {
+          proto.sendReply(message.command, message.buffer, message.returnCode);
+        } else {
+          proto.sendMessage(message.command, message.buffer, message.type == P2pMessage::COMMAND);
         }
-        catch (std::exception &e)
-        {
-            logger(WARNING) << "interrupt() throws exception: " << e.what();
-        }
-        catch (...)
-        {
-            logger(WARNING) << "interrupt() throws unknown exception";
-        }
+      }
     }
-////////////////////////////////////////////////////////////////////////////
+  } catch (const System::InterruptedException&) {
+  } catch (const std::exception& e) {
+    logger(DEBUGGING) << ctx << "error during write: " << e.what();
+    interrupt_object(ctx);  // stop connection on write error
+  }
 }
-////////////////////////////////////////////////////////////////////////////
-////////////////////////////////////////////////////////////////////////////
-////////////////////////////////////////////////////////////////////////////
+
+template <typename T>
+void NodeServer::interrupt_object(T& obj) {
+  try {
+    obj.interrupt();
+  } catch (const std::exception& e) {
+    logger(WARNING) << "interrupt() throws exception: " << e.what();
+  }
+}
+
+// --------------------------------
+// Console
+// --------------------------------
+bool NodeServer::log_peerlist() {
+  std::cout << std::endl << green << "Peerlist white:" << grey << std::endl << print_peerlist_to_string(m_peerlist.white()) << std::endl;
+  std::cout << std::endl << khaki << "Peerlist gray:" << grey << std::endl << print_peerlist_to_string(m_peerlist.gray()) << std::endl;
+  return true;
+}
+
+bool NodeServer::log_alive() {
+  std::cout << std::endl << lime << "Active peers:" << std::endl << green << std::endl << print_peerlist_to_string(m_peerlist.white()) << grey
+            << std::endl;
+  return true;
+}
+
+}  // namespace CryptoNote

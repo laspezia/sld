@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <functional>
+#include <stdexcept>
 #include "CryptoNote.h"
 #include <Common/MemoryInputStream.h>
 #include <Common/VectorOutputStream.h>
@@ -30,19 +32,29 @@ enum class LevinError: int32_t {
 
 const int32_t LEVIN_PROTOCOL_RETCODE_SUCCESS = 1;
 
+// The other side breaks the protocol. An ordinary network error is another exception.
+class ProtocolViolation : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
+
 class LevinProtocol {
 public:
 
-  LevinProtocol(System::TcpConnection& connection);
+  // How many bytes the message may have. The size is named by the other side, so it depends on what it may send now.
+  using SizeLimit = std::function<size_t(uint32_t command)>;
+
+  LevinProtocol(System::TcpConnection& connection, SizeLimit sizeLimit);
+
+  // Called each time something has come
+  void onData(std::function<void()> callback) { m_onData = std::move(callback); }
 
   template <typename Request, typename Response>
   bool invoke(uint32_t command, const Request& request, Response& response) {
     sendMessage(command, encode(request), true);
 
     Command cmd;
-    readCommand(cmd);
-
-    if (!cmd.isResponse) {
+    if (!readCommand(cmd) || !cmd.isResponse || cmd.command != command) {
       return false;
     }
 
@@ -96,6 +108,8 @@ private:
   bool readStrict(uint8_t* ptr, size_t size);
   void writeStrict(const uint8_t* ptr, size_t size);
   System::TcpConnection& m_conn;
+  SizeLimit m_sizeLimit;
+  std::function<void()> m_onData;
 };
 
 }

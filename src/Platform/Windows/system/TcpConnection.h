@@ -12,7 +12,7 @@ namespace System
 {
     class Dispatcher;
 
-    class Ipv4Address;
+    class IpAddress;
 
     class TcpConnection
     {
@@ -33,7 +33,7 @@ namespace System
 
         size_t write(const uint8_t *data, size_t size);
 
-        std::pair<Ipv4Address, uint16_t> getPeerAddressAndPort() const;
+        std::pair<IpAddress, uint16_t> getPeerAddressAndPort() const;
 
       private:
         friend class TcpConnector;

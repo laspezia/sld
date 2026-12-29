@@ -6,8 +6,7 @@
 #include "HttpClient.h"
 
 #include <HTTP/HttpParser.h>
-#include <System/Ipv4Resolver.h>
-#include <System/Ipv4Address.h>
+#include <System/Resolver.h>
 #include <System/TcpConnector.h>
 
 namespace CryptoNote {
@@ -41,8 +40,17 @@ void HttpClient::request(const HttpRequest &req, HttpResponse &res) {
 
 void HttpClient::connect() {
   try {
-    auto ipAddr = System::Ipv4Resolver(m_dispatcher).resolve(m_address);
-    m_connection = System::TcpConnector(m_dispatcher).connect(ipAddr, m_port);
+    const std::vector<System::IpAddress> addresses = System::resolve(m_address);
+    for (size_t i = 0;; ++i) {
+      try {
+        m_connection = System::TcpConnector(m_dispatcher).connect(addresses[i], m_port);
+        break;
+      } catch (const std::runtime_error&) {
+        if (i + 1 == addresses.size()) {
+          throw;
+        }
+      }
+    }
     m_streamBuf.reset(new System::TcpStreambuf(m_connection));
     m_connected = true;
   } catch (const std::exception& e) {

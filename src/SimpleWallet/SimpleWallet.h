@@ -24,7 +24,6 @@
 #include <Logging/LoggerManager.h>
 
 #include <System/Dispatcher.h>
-#include <System/Ipv4Address.h>
 #include "crypto/electrum-words.h"
 // --------------------------------
 

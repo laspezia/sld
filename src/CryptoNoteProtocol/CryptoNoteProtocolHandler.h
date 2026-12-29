@@ -52,8 +52,7 @@ namespace CryptoNote
     bool on_idle();
     void onConnectionOpened(CryptoNoteConnectionContext& context);
     void onConnectionClosed(CryptoNoteConnectionContext& context);
-    bool get_stat_info(core_stat_info& stat_inf);
-    bool get_payload_sync_data(CORE_SYNC_DATA& hshd);
+    bool get_payload_sync_data(CORE_SYNC_DATA& hshd) const;
     bool process_payload_sync_data(const CORE_SYNC_DATA& hshd, CryptoNoteConnectionContext& context, bool is_inital);
     int handleCommand(bool is_notify, int command, const BinaryArray& in_buff, BinaryArray& buff_out, CryptoNoteConnectionContext& context, bool& handled);
     virtual size_t getPeerCount() const override;

@@ -577,10 +577,13 @@ void InProcessNode::getBlockHashes(const std::vector<uint32_t>& blockHeights, st
 
   boost::asio::post(ioService, [this, blockHeights, &blockHashes, callback] {
     callback(core.executeLocked([&]() -> std::error_code {
+      uint32_t topHeight = 0;
+      Crypto::Hash topHash;
+      core.get_blockchain_top(topHeight, topHash);
       std::vector<Crypto::Hash> result;
       result.reserve(blockHeights.size());
       for (const uint32_t height : blockHeights) {
-        if (height >= core.get_current_blockchain_height()) {
+        if (height > topHeight) {
           return make_error_code(CryptoNote::error::REQUEST_ERROR);
         }
         result.push_back(core.getBlockIdByHeight(height));

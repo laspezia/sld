@@ -27,7 +27,6 @@
 
 namespace CryptoNote {
 
-  struct core_stat_info;
   class miner;
   class CoreConfig;
 
@@ -52,7 +51,8 @@ namespace CryptoNote {
      miner& get_miner() { return *m_miner; }
      static void init_options(boost::program_options::options_description& desc);
      bool init(const CoreConfig& config, const MinerConfig& minerConfig, bool load_existing);
-     bool set_genesis_block(const Block& b);
+     // Takes so many last blocks off the chain, they will come from the network again. Returns the new number of blocks
+     uint32_t rollback(uint32_t count);
      bool deinit();
 
      // ICore
@@ -121,7 +121,6 @@ namespace CryptoNote {
      //bool get_outs(uint64_t amount, std::list<Crypto::PublicKey>& pkeys);
      virtual std::vector<Crypto::Hash> findBlockchainSupplement(const std::vector<Crypto::Hash>& remoteBlockIds, size_t maxCount,
        uint32_t& totalBlockCount, uint32_t& startBlockIndex) override;
-     bool get_stat_info(core_stat_info& st_inf) override;
      
      virtual bool get_tx_outputs_gindexs(const Crypto::Hash& tx_id, std::vector<uint32_t>& indexs) override;
      Crypto::Hash get_tail_id();

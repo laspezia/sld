@@ -9,7 +9,8 @@
 #include <HTTP/HttpParser.h>
 #include <System/InterruptedException.h>
 #include <System/TcpStream.h>
-#include <System/Ipv4Address.h>
+#include <System/IpAddress.h>
+#include <System/Timer.h>
 
 using namespace Logging;
 
@@ -42,6 +43,8 @@ std::string base64Encode(const std::string& data) {
   return result;
 }
 
+const size_t MAX_CONNECTIONS = 200;
+
 void fillUnauthorizedResponse(CryptoNote::HttpResponse& response) {
   response.setStatus(CryptoNote::HttpResponse::STATUS_401);
   response.addHeader("WWW-Authenticate", "Basic realm=\"RPC\"");
@@ -59,7 +62,11 @@ HttpServer::HttpServer(System::Dispatcher& dispatcher, Logging::ILogger& log)
 }
 
 void HttpServer::start(const std::string& address, uint16_t port, const std::string& user, const std::string& password) {
-  m_listener = System::TcpListener(m_dispatcher, System::Ipv4Address(address), port);
+  const auto ip = System::IpAddress::parse(address);
+  if (!ip) {
+    throw std::runtime_error("Wrong address for RPC: " + address);
+  }
+  m_listener = System::TcpListener(m_dispatcher, *ip, port);
   workingContextGroup.spawn(std::bind(&HttpServer::acceptLoop, this));
 
   if (!user.empty() || !password.empty()) {
@@ -84,7 +91,7 @@ void HttpServer::acceptLoop() {
       } catch (System::InterruptedException&) {
         throw;
       } catch (std::exception&) {
-        // try again
+        System::Timer(m_dispatcher).sleep(std::chrono::milliseconds(200));  // try again, but not in a tight loop
       }
     }
 
@@ -94,7 +101,7 @@ void HttpServer::acceptLoop() {
 
     auto addr = connection.getPeerAddressAndPort();
 
-    logger(DEBUGGING) << "Incoming connection from " << addr.first.toDottedDecimal() << ":" << addr.second;
+    logger(DEBUGGING) << "Incoming connection from " << System::endpointToString(addr.first, addr.second);
 
     workingContextGroup.spawn(std::bind(&HttpServer::acceptLoop, this));
 
@@ -102,16 +109,32 @@ void HttpServer::acceptLoop() {
     std::iostream stream(&streambuf);
     HttpParser parser;
 
+    if (m_connections.size() > MAX_CONNECTIONS) {
+      logger(WARNING) << "Too many connections, closing " << System::endpointToString(addr.first, addr.second);
+      return;
+    }
+
     for (;;) {
       HttpRequest req;
       HttpResponse resp;
-      resp.addHeader("Access-Control-Allow-Origin", "*");
-
       parser.receiveRequest(stream, req);
-      if (authenticate(req)) {
+
+      // Any page opened in a browser can send a request to 127.0.0.1. Without this check it could stop the node or make it
+      // mine for somebody else.
+      const auto origin = req.getHeaders().find("origin");
+      const bool isAllowed = origin == req.getHeaders().end() || m_allowedOrigin == "*" || origin->second == m_allowedOrigin;
+      if (isAllowed && !m_allowedOrigin.empty()) {
+        resp.addHeader("Access-Control-Allow-Origin", m_allowedOrigin);
+      }
+
+      if (!isAllowed) {
+        logger(WARNING) << "A page of " << origin->second << " is refused, see rpc-allow-origin";
+        resp.setStatus(HttpResponse::STATUS_403);
+        resp.setBody("This site is not allowed");
+      } else if (authenticate(req)) {
         processRequest(req, resp);
       } else {
-        logger(WARNING) << "Authorization required " << addr.first.toDottedDecimal() << ":" << addr.second;
+        logger(WARNING) << "Authorization required " << System::endpointToString(addr.first, addr.second);
         fillUnauthorizedResponse(resp);
       }
 
@@ -123,7 +146,7 @@ void HttpServer::acceptLoop() {
       }
     }
 
-    logger(DEBUGGING) << "Closing connection from " << addr.first.toDottedDecimal() << ":" << addr.second << " total=" << m_connections.size();
+    logger(DEBUGGING) << "Closing connection from " << System::endpointToString(addr.first, addr.second) << " total=" << m_connections.size();
 
   } catch (System::InterruptedException&) {
   } catch (std::exception& e) {

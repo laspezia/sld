@@ -4,6 +4,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "LevinProtocol.h"
+
+#include <algorithm>
+
 #include <System/TcpConnection.h>
 
 using namespace CryptoNote;
@@ -13,7 +16,6 @@ namespace {
 const uint64_t LEVIN_SIGNATURE = 0x0101010101012101LL;  //Bender's nightmare
 const uint32_t LEVIN_PACKET_REQUEST = 0x00000001;
 const uint32_t LEVIN_PACKET_RESPONSE = 0x00000002;
-const uint32_t LEVIN_DEFAULT_MAX_PACKET_SIZE = 100000000;      //100MB by default
 const uint32_t LEVIN_PROTOCOL_VER_1 = 1;
 
 #pragma pack(push)
@@ -36,8 +38,8 @@ bool LevinProtocol::Command::needReply() const {
   return !(isNotify || isResponse);
 }
 
-LevinProtocol::LevinProtocol(System::TcpConnection& connection) 
-  : m_conn(connection) {}
+LevinProtocol::LevinProtocol(System::TcpConnection& connection, SizeLimit sizeLimit)
+  : m_conn(connection), m_sizeLimit(std::move(sizeLimit)) {}
 
 void LevinProtocol::sendMessage(uint32_t command, const BinaryArray& out, bool needResponse) {
   bucket_head2 head = { 0 };
@@ -67,18 +69,20 @@ bool LevinProtocol::readCommand(Command& cmd) {
   }
 
   if (head.m_signature != LEVIN_SIGNATURE) {
-    throw std::runtime_error("Levin signature mismatch");
+    throw ProtocolViolation("wrong signature of a message");
   }
 
-  if (head.m_cb > LEVIN_DEFAULT_MAX_PACKET_SIZE) {
-    throw std::runtime_error("Levin packet size is too big");
+  if (head.m_cb > m_sizeLimit(head.m_command)) {
+    throw ProtocolViolation("message " + std::to_string(head.m_command) + " is too big: " + std::to_string(head.m_cb));
   }
 
+  // By portions: the memory is taken for what has come, not for what has been promised.
+  const size_t PORTION = 1024 * 1024;
   BinaryArray buf;
-
-  if (head.m_cb != 0) {
-    buf.resize(head.m_cb);
-    if (!readStrict(&buf[0], head.m_cb)) {
+  while (buf.size() < head.m_cb) {
+    const size_t offset = buf.size();
+    buf.resize(offset + std::min<size_t>(PORTION, head.m_cb - offset));
+    if (!readStrict(buf.data() + offset, buf.size() - offset)) {
       return false;
     }
   }
@@ -127,6 +131,9 @@ bool LevinProtocol::readStrict(uint8_t* ptr, size_t size) {
     }
 
     offset += read;
+    if (m_onData) {
+      m_onData();
+    }
   }
 
   return true;

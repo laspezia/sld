@@ -1,86 +1,50 @@
-// Copyright (c) 2011-2016 The Cryptonote developers
-// Copyright (c) 2014-2017 XDN-project developers
-// Distributed under the MIT/X11 software license, see the accompanying
-// file COPYING or http://www.opensource.org/licenses/mit-license.php.
-
+// The nodes we know of.
 #pragma once
 
-#include <list>
-
-#include <boost/multi_index_container.hpp>
-#include <boost/multi_index/ordered_index.hpp>
-#include <boost/multi_index/identity.hpp>
-#include <boost/multi_index/member.hpp>
+#include <map>
+#include <vector>
 
 #include "P2pProtocolTypes.h"
-#include "CryptoNoteConfig.h"
 
 namespace CryptoNote {
 
 class ISerializer;
-/************************************************************************/
-/*                                                                      */
-/************************************************************************/
+
+// White are the nodes we have talked to at that very address, gray are the ones we have only been told of.
 class PeerlistManager {
-  struct by_time{};
-  struct by_id{};
-  struct by_addr{};
-
-  typedef boost::multi_index_container<
-    PeerlistEntry,
-    boost::multi_index::indexed_by<
-    // access by peerlist_entry::net_adress
-    boost::multi_index::ordered_unique<boost::multi_index::tag<by_addr>, boost::multi_index::member<PeerlistEntry, NetworkAddress, &PeerlistEntry::adr> >,
-    // sort by peerlist_entry::last_seen<
-    boost::multi_index::ordered_non_unique<boost::multi_index::tag<by_time>, boost::multi_index::member<PeerlistEntry, uint64_t, &PeerlistEntry::last_seen> >
-    >
-  > peers_indexed;
-
 public:
+  // Take home addresses from everybody, not only from the nodes at home.
+  void setAllowPrivate(bool allow) { m_allowPrivate = allow; }
 
-  class Peerlist {
-  public:
-    Peerlist(peers_indexed& peers, size_t maxSize);
-    size_t count() const;
-    bool get(PeerlistEntry& entry, size_t index) const;
-    void trim();
+  size_t get_white_peers_count() const { return m_white.size(); }
+  size_t get_gray_peers_count() const { return m_gray.size(); }
 
-  private:
-    peers_indexed& m_peers;
-    const size_t m_maxSize;
-  };
+  // The most recently seen come first
+  std::vector<PeerlistEntry> white() const { return byTime(m_white); }
+  std::vector<PeerlistEntry> gray() const { return byTime(m_gray); }
 
-  PeerlistManager();
+  // A node named by the user
+  void addManually(const PeerlistEntry& peer);
+  // A node that has answered at this address
+  void addWhite(const PeerlistEntry& peer);
+  // What another node has told. A home address makes sense only in the same home network.
+  void merge(const std::vector<PeerlistEntry>& peers, const System::IpAddress& from);
+  void remove(const NetworkAddress& address);
 
-  bool init(bool allow_local_ip);
-  size_t get_white_peers_count() const { return m_peers_white.size(); }
-  size_t get_gray_peers_count() const { return m_peers_gray.size(); }
-  bool merge_peerlist(const std::list<PeerlistEntry>& outer_bs);
-  bool get_peerlist_head(std::list<PeerlistEntry>& bs_head, uint32_t depth = CryptoNote::P2P_DEFAULT_PEERS_IN_HANDSHAKE) const;
-  bool get_peerlist_full(std::list<PeerlistEntry>& pl_gray, std::list<PeerlistEntry>& pl_white) const;
-  bool get_white_peer_by_index(PeerlistEntry& p, size_t i) const;
-  bool get_gray_peer_by_index(PeerlistEntry& p, size_t i) const;
-  bool append_with_peer_white(const PeerlistEntry& pr);
-  bool append_with_peer_gray(const PeerlistEntry& pr);
-  bool set_peer_just_seen(PeerIdType peer, uint32_t ip, uint32_t port);
-  bool set_peer_just_seen(PeerIdType peer, const NetworkAddress& addr);
-  bool set_peer_unreachable(const PeerlistEntry& pr);
-  bool is_ip_allowed(uint32_t ip) const;
-  void trim_white_peerlist();
-  void trim_gray_peerlist();
+  // What to tell another node
+  std::vector<PeerlistEntry> tell(const System::IpAddress& to, size_t count) const;
 
   void serialize(ISerializer& s);
 
-  Peerlist& getWhite();
-  Peerlist& getGray();
-
 private:
-  std::string m_config_folder;
-  bool m_allow_local_ip;
-  peers_indexed m_peers_gray;
-  peers_indexed m_peers_white;
-  Peerlist m_whitePeerlist;
-  Peerlist m_grayPeerlist;
+  using Peers = std::map<NetworkAddress, PeerlistEntry>;
+
+  static std::vector<PeerlistEntry> byTime(const Peers& peers);
+  static void trim(Peers& peers, size_t limit);
+
+  Peers m_white;
+  Peers m_gray;
+  bool m_allowPrivate = false;
 };
 
 }

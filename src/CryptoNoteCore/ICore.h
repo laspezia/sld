@@ -32,7 +32,6 @@ struct Block;
 struct block_verification_context;
 struct BlockFullInfo;
 struct BlockShortInfo;
-struct core_stat_info;
 struct i_cryptonote_protocol;
 struct Transaction;
 struct MultisignatureInput;
@@ -52,7 +51,6 @@ public:
   virtual bool have_block(const Crypto::Hash& id) = 0;
   virtual std::vector<Crypto::Hash> buildSparseChain() = 0;
   virtual std::vector<Crypto::Hash> buildSparseChain(const Crypto::Hash& startBlockId) = 0;
-  virtual bool get_stat_info(CryptoNote::core_stat_info& st_inf) = 0;
   virtual bool on_idle() = 0;
   virtual void pause_mining() = 0;
   virtual void update_block_template_and_resume_mining() = 0;

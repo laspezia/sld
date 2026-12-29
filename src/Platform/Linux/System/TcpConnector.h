@@ -10,7 +10,7 @@ namespace System
 {
     class Dispatcher;
 
-    class Ipv4Address;
+    class IpAddress;
 
     class TcpConnection;
 
@@ -31,7 +31,7 @@ namespace System
 
         TcpConnector &operator=(TcpConnector &&other);
 
-        TcpConnection connect(const Ipv4Address &address, uint16_t port);
+        TcpConnection connect(const IpAddress &address, uint16_t port);
 
       private:
         void *context;

@@ -18,17 +18,18 @@
 #include <sys/types.h>
 #include <system/ErrorMessage.h>
 #include <system/InterruptedException.h>
-#include <system/Ipv4Address.h>
+#include <system/NativeAddress.h>
 #include <unistd.h>
 
 namespace System
 {
     TcpListener::TcpListener(): dispatcher(nullptr) {}
 
-    TcpListener::TcpListener(Dispatcher &dispatcher, const Ipv4Address &addr, uint16_t port): dispatcher(&dispatcher)
+    TcpListener::TcpListener(Dispatcher &dispatcher, const IpAddress &addr, uint16_t port): dispatcher(&dispatcher)
     {
+        NativeAddress address = toNative(addr, port);
         std::string message;
-        listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        listener = socket(address.family(), SOCK_STREAM, IPPROTO_TCP);
         if (listener == -1)
         {
             message = "socket failed, " + lastErrorMessage();
@@ -49,11 +50,11 @@ namespace System
                 }
                 else
                 {
-                    sockaddr_in address;
-                    address.sin_family = AF_INET;
-                    address.sin_port = htons(port);
-                    address.sin_addr.s_addr = htonl(addr.getValue());
-                    if (bind(listener, reinterpret_cast<sockaddr *>(&address), sizeof address) != 0)
+                    if (address.family() == AF_INET6 && addr.isAny() && !acceptBothFamilies(listener))
+                    {
+                        message = "setsockopt failed, " + lastErrorMessage();
+                    }
+                    else if (bind(listener, address.get(), address.size) != 0)
                     {
                         message = "bind failed, " + lastErrorMessage();
                     }

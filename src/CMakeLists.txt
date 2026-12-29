@@ -39,7 +39,7 @@ endif()
 target_link_libraries(Serialization PUBLIC Common)
 target_link_libraries(Http PUBLIC Common)
 # The core, the network and the RPC call each other; CMake repeats a cycle of static libraries itself.
-target_link_libraries(CryptoNoteCore PUBLIC BlockchainExplorer Rpc P2P Crypto Serialization Logging System Common)
+target_link_libraries(CryptoNoteCore PUBLIC BlockchainExplorer Rpc P2P Crypto Serialization Logging System Common PRIVATE leveldb)
 target_link_libraries(P2P PUBLIC CryptoNoteCore upnpc-static)
 target_link_libraries(Rpc PUBLIC P2P Http CryptoNoteCore)
 target_link_libraries(BlockchainExplorer PUBLIC CryptoNoteCore)

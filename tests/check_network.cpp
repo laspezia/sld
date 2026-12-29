@@ -33,6 +33,13 @@ TEST("a node is given by address") {
   CHECK(config.getPeers().size() == 1 && config.getPeers()[0].adr.port == 33711);
   CHECK(config.getExclusiveNodes().size() == 1 && config.getExclusiveNodes()[0].port == 1);
   CHECK(config.getPeerNames().empty() && config.getExclusiveNodeNames().empty());
+
+  NetNodeConfig v6;
+  CHECK(read(v6, {"--add-peer", "[2001:db8::1]:33711", "--p2p-bind-ip", "::1"}));
+  CHECK(v6.getPeers().size() == 1 && v6.getPeers()[0].adr.ip == *System::IpAddress::parse("2001:db8::1"));
+  CHECK(v6.getBindIp() == "::1");
+  NetNodeConfig wrong;
+  CHECK(!read(wrong, {"--p2p-bind-ip", "localhost"}));
 }
 
 TEST("a name does not swallow itself and the nodes after it") {
@@ -56,7 +63,7 @@ TEST("several nodes may follow one option") {
 }
 
 TEST("a mistake is reported, not ignored") {
-  for (const char* text : {"10.1.2.3", "10.1.2.3:", "10.1.2.3:0", "10.1.2.3:70000", "10.1.2.3:33711x", "10.1.2.999:33711", "10.1.2:33711", ":33711", "seed", "seed:port"}) {
+  for (const char* text : {"10.1.2.3", "10.1.2.3:", "10.1.2.3:0", "10.1.2.3:70000", "10.1.2.3:33711x", "10.1.2.999:33711", "10.1.2:33711", ":33711", "seed", "seed:port", "2001:db8::1:33711"}) {
     NetNodeConfig config;
     CHECK(!read(config, {"--add-peer", text}));
     CHECK(config.getError().find(text) != std::string::npos);

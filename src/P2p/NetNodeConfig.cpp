@@ -5,10 +5,6 @@
 
 #include "NetNodeConfig.h"
 
-#include <charconv>
-#include <string_view>
-
-#include <boost/utility/value_init.hpp>
 
 #include <Common/Util.h>
 #include "Common/CommandLine.h"
@@ -19,10 +15,11 @@
 namespace CryptoNote {
 namespace {
 
-const command_line::arg_descriptor<std::string> arg_p2p_bind_ip        = {"p2p-bind-ip", "Interface for p2p network protocol", "0.0.0.0"};
+const command_line::arg_descriptor<std::string> arg_p2p_bind_ip        = {"p2p-bind-ip", "Address to accept other nodes at, IPv4 or IPv6. All addresses by default", ""};
 const command_line::arg_descriptor<uint16_t>    arg_p2p_bind_port      = {"p2p-bind-port", "Port for p2p network protocol", P2P_DEFAULT_PORT};
 const command_line::arg_descriptor<uint16_t>    arg_p2p_external_port = { "p2p-external-port", "External port for p2p network protocol (if port forwarding used with NAT)", 0 };
-const command_line::arg_descriptor<bool>        arg_p2p_allow_local_ip = {"allow-local-ip", "Allow local ip add to peer list, mostly in debug purposes"};
+const command_line::arg_descriptor<bool>        arg_p2p_no_upnp        = {"no-upnp", "Do not ask the router to open the port"};
+const command_line::arg_descriptor<bool>        arg_p2p_allow_local_ip = {"allow-local-ip", "Take addresses of home networks from any node. Without it only nodes of the same network are believed"};
 const command_line::arg_descriptor<std::vector<std::string> > arg_p2p_add_peer   = {"add-peer", "Manually add peer to local peerlist"};
 const command_line::arg_descriptor<std::vector<std::string> > arg_p2p_add_priority_node   = {"add-priority-node", "Specify list of peers to connect to and attempt to keep the connection open"};
 const command_line::arg_descriptor<std::vector<std::string> > arg_p2p_add_exclusive_node   = {"add-exclusive-node", "Specify list of peers to connect to only."
@@ -30,7 +27,7 @@ const command_line::arg_descriptor<std::vector<std::string> > arg_p2p_add_exclus
 const command_line::arg_descriptor<std::vector<std::string> > arg_p2p_seed_node   = {"seed-node", "Connect to a node to retrieve peer addresses, and disconnect"};
 const command_line::arg_descriptor<bool> arg_p2p_hide_my_port   =    {"hide-my-port", "Do not announce yourself as peerlist candidate", false, true};
 
-// Reads "address:port" and "name:port". A name cannot be resolved here: there is no network yet.
+// Reads "address:port", "[address]:port" and "name:port". A name cannot be resolved here: there is no network yet.
 bool parseNodes(const boost::program_options::variables_map& vm, const command_line::arg_descriptor<std::vector<std::string>>& arg,
     std::vector<NetworkAddress>& addresses, std::vector<std::string>& names, std::string& error) {
   if (!command_line::has_arg(vm, arg)) {
@@ -38,24 +35,15 @@ bool parseNodes(const boost::program_options::variables_map& vm, const command_l
   }
 
   for (const std::string& text : command_line::get_arg(vm, arg)) {
-    const size_t colon = text.rfind(':');
-    const std::string_view host = std::string_view(text).substr(0, colon == std::string::npos ? 0 : colon);
-    const std::string_view port = std::string_view(text).substr(colon == std::string::npos ? text.size() : colon + 1);
-    uint16_t portNumber = 0;
-    const auto [end, result] = std::from_chars(port.data(), port.data() + port.size(), portNumber);
-    const bool portIsGood = result == std::errc() && end == port.data() + port.size() && portNumber != 0;
-    const bool isName = host.find_first_not_of("0123456789.") != std::string_view::npos;
-
-    NetworkAddress address = boost::value_initialized<NetworkAddress>();
-    if (host.empty() || !portIsGood || (!isName && !Common::parseIpAddressAndPort(address.ip, address.port, text))) {
-      error = std::string("--") + arg.name + ": expected address:port or name:port instead of '" + text + '\'';
+    const auto node = System::parseHostAndPort(text);
+    if (!node) {
+      error = std::string("--") + arg.name + ": expected address:port, [address]:port or name:port instead of '" + text + '\'';
       return false;
     }
-
-    if (isName) {
-      names.push_back(text);
+    if (const auto address = System::IpAddress::parse(node->host)) {
+      addresses.push_back({*address, node->port});
     } else {
-      addresses.push_back(address);
+      names.push_back(text);
     }
   }
 
@@ -69,6 +57,7 @@ void NetNodeConfig::initOptions(boost::program_options::options_description& des
   command_line::add_arg(desc, arg_p2p_bind_port);
   command_line::add_arg(desc, arg_p2p_external_port);
   command_line::add_arg(desc, arg_p2p_allow_local_ip);
+  command_line::add_arg(desc, arg_p2p_no_upnp);
   // Several nodes may follow one option. Without multitoken() all but the first were silently dropped.
   for (const auto* arg : {&arg_p2p_add_peer, &arg_p2p_add_priority_node, &arg_p2p_add_exclusive_node, &arg_p2p_seed_node}) {
     desc.add_options()(arg->name, boost::program_options::value<std::vector<std::string>>()->composing()->multitoken(), arg->description);
@@ -90,6 +79,14 @@ bool NetNodeConfig::init(const boost::program_options::variables_map& vm)
 {
   if (vm.count(arg_p2p_bind_ip.name) != 0 && (!vm[arg_p2p_bind_ip.name].defaulted() || bindIp.empty())) {
     bindIp = command_line::get_arg(vm, arg_p2p_bind_ip);
+    if (!bindIp.empty() && !System::IpAddress::parse(bindIp)) {
+      error = "--p2p-bind-ip: expected an address instead of '" + bindIp + '\'';
+      return false;
+    }
+  }
+
+  if (vm.count(arg_p2p_no_upnp.name) != 0 && command_line::get_arg(vm, arg_p2p_no_upnp)) {
+    upnp = false;
   }
 
   if (vm.count(arg_p2p_bind_port.name) != 0 && (!vm[arg_p2p_bind_port.name].defaulted() || bindPort == 0)) {
@@ -119,7 +116,7 @@ bool NetNodeConfig::init(const boost::program_options::variables_map& vm)
   }
 
   for (const NetworkAddress& address : peerAddresses) {
-    PeerlistEntry pe = boost::value_initialized<PeerlistEntry>();
+    PeerlistEntry pe;
     pe.id = Crypto::rand<uint64_t>();
     pe.adr = address;
     peers.push_back(pe);

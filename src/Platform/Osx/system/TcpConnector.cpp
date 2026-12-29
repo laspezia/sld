@@ -17,7 +17,7 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <system/InterruptedException.h>
-#include <system/Ipv4Address.h>
+#include <system/NativeAddress.h>
 #include <unistd.h>
 
 namespace System
@@ -63,7 +63,7 @@ namespace System
         return *this;
     }
 
-    TcpConnection TcpConnector::connect(const Ipv4Address &address, uint16_t port)
+    TcpConnection TcpConnector::connect(const IpAddress &address, uint16_t port)
     {
         assert(dispatcher != nullptr);
         assert(context == nullptr);
@@ -72,19 +72,17 @@ namespace System
             throw InterruptedException();
         }
 
+        NativeAddress addressData = toNative(address, port);
         std::string message;
-        int connection = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        int connection = ::socket(addressData.family(), SOCK_STREAM, IPPROTO_TCP);
         if (connection == -1)
         {
             message = "socket failed, " + lastErrorMessage();
         }
         else
         {
-            sockaddr_in bindAddress;
-            bindAddress.sin_family = AF_INET;
-            bindAddress.sin_port = 0;
-            bindAddress.sin_addr.s_addr = INADDR_ANY;
-            if (bind(connection, reinterpret_cast<sockaddr *>(&bindAddress), sizeof bindAddress) != 0)
+            NativeAddress bindAddress = toNative(address.isV4() ? IpAddress::fromV4(0) : IpAddress(), 0);
+            if (bind(connection, bindAddress.get(), bindAddress.size) != 0)
             {
                 message = "bind failed, " + lastErrorMessage();
             }
@@ -97,11 +95,7 @@ namespace System
                 }
                 else
                 {
-                    sockaddr_in addressData;
-                    addressData.sin_family = AF_INET;
-                    addressData.sin_port = htons(port);
-                    addressData.sin_addr.s_addr = htonl(address.getValue());
-                    int result = ::connect(connection, reinterpret_cast<sockaddr *>(&addressData), sizeof addressData);
+                    int result = ::connect(connection, addressData.get(), addressData.size);
                     if (result == -1)
                     {
                         if (errno == EINPROGRESS)

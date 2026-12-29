@@ -16,7 +16,7 @@ public:
   ~LoggerMessage();
   LoggerMessage(const LoggerMessage&) = delete;
   LoggerMessage& operator=(const LoggerMessage&) = delete;
-  LoggerMessage(LoggerMessage&& other);
+  LoggerMessage(LoggerMessage&&) = delete;  // it is returned in place
 
 private:
   int sync() override;
@@ -26,7 +26,7 @@ private:
   const std::string category;
   Level logLevel;
   ILogger& logger;
-  boost::posix_time::ptime timestamp;
+  LogTime timestamp;
   bool gotText;
 };
 

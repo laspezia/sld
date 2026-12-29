@@ -53,6 +53,7 @@ DaemonCommandsHandler::DaemonCommandsHandler(
   m_consoleHandler.setHandler("pool_sh", std::bind(&DaemonCommandsHandler::print_pool_sh, this, std::placeholders::_1), "Print transaction pool (short format)");
   m_consoleHandler.setHandler("show_hr", std::bind(&DaemonCommandsHandler::show_hr, this, std::placeholders::_1), "Start showing hash rate");
   m_consoleHandler.setHandler("hide_hr", std::bind(&DaemonCommandsHandler::hide_hr, this, std::placeholders::_1), "Stop showing hash rate");
+  m_consoleHandler.setHandler("rollback", std::bind(&DaemonCommandsHandler::rollback, this, std::placeholders::_1), "Take the last blocks off the chain and get them from the network again, rollback <number of blocks>");
   m_consoleHandler.setHandler("log", std::bind(&DaemonCommandsHandler::set_log, this, std::placeholders::_1), "Set log <level> - Change current log level, <level> is a number 0-4");
 
 }
@@ -73,6 +74,16 @@ std::string DaemonCommandsHandler::get_commands_str()
 bool DaemonCommandsHandler::exit(const std::vector<std::string>& args) {
   m_consoleHandler.requestStop();
   m_srv.sendStopSignal();
+  return true;
+}
+// --------------------------------
+bool DaemonCommandsHandler::rollback(const std::vector<std::string>& args) {
+  uint32_t count = 0;
+  if (args.size() != 1 || !Common::fromString(args[0], count) || count == 0) {
+    std::cout << "expected: rollback <number of blocks>" << std::endl;
+    return true;
+  }
+  std::cout << "Blocks in the chain now: " << m_core.rollback(count) << std::endl;
   return true;
 }
 // --------------------------------

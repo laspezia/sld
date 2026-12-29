@@ -23,7 +23,7 @@
 #include "TcpConnection.h"
 
 #include <system/InterruptedException.h>
-#include <system/Ipv4Address.h>
+#include <system/NativeAddress.h>
 
 namespace System
 {
@@ -73,7 +73,7 @@ namespace System
         return *this;
     }
 
-    TcpConnection TcpConnector::connect(const Ipv4Address &address, uint16_t port)
+    TcpConnection TcpConnector::connect(const IpAddress &address, uint16_t port)
     {
         assert(dispatcher != nullptr);
         assert(context == nullptr);
@@ -82,19 +82,17 @@ namespace System
             throw InterruptedException();
         }
 
+        NativeAddress addressData = toNative(address, port);
         std::string message;
-        SOCKET connection = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        SOCKET connection = socket(addressData.family(), SOCK_STREAM, IPPROTO_TCP);
         if (connection == INVALID_SOCKET)
         {
             message = "socket failed, " + errorMessage(WSAGetLastError());
         }
         else
         {
-            sockaddr_in bindAddress;
-            bindAddress.sin_family = AF_INET;
-            bindAddress.sin_port = 0;
-            bindAddress.sin_addr.s_addr = INADDR_ANY;
-            if (bind(connection, reinterpret_cast<sockaddr *>(&bindAddress), sizeof bindAddress) != 0)
+            NativeAddress bindAddress = toNative(address.isV4() ? IpAddress::fromV4(0) : IpAddress(), 0);
+            if (bind(connection, bindAddress.get(), bindAddress.size) != 0)
             {
                 message = "bind failed, " + errorMessage(WSAGetLastError());
             }
@@ -128,16 +126,12 @@ namespace System
                     }
                     else
                     {
-                        sockaddr_in addressData;
-                        addressData.sin_family = AF_INET;
-                        addressData.sin_port = htons(port);
-                        addressData.sin_addr.S_un.S_addr = htonl(address.getValue());
                         TcpConnectorContext context2;
                         context2.hEvent = NULL;
                         if (connectEx(
                                 connection,
-                                reinterpret_cast<sockaddr *>(&addressData),
-                                sizeof addressData,
+                                addressData.get(),
+                                addressData.size,
                                 NULL,
                                 0,
                                 NULL,

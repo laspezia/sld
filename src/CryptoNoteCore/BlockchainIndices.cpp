@@ -62,49 +62,6 @@ void PaymentIdIndex::serialize(ISerializer& s) {
   s(index, "index");
 }
 
-bool TimestampBlocksIndex::add(uint64_t timestamp, const Crypto::Hash& hash) {
-  index.emplace(timestamp, hash);
-  return true;
-}
-
-bool TimestampBlocksIndex::remove(uint64_t timestamp, const Crypto::Hash& hash) {
-  auto range = index.equal_range(timestamp);
-  for (auto iter = range.first; iter != range.second; ++iter) {
-    if (iter->second == hash) {
-      index.erase(iter);
-      return true;
-    }
-  }
-
-  return false;
-}
-
-bool TimestampBlocksIndex::find(uint64_t timestampBegin, uint64_t timestampEnd, uint32_t hashesNumberLimit, std::vector<Crypto::Hash>& hashes, uint32_t& hashesNumberWithinTimestamps) {
-  uint32_t hashesNumber = 0;
-  if (timestampBegin > timestampEnd) {
-    //std::swap(timestampBegin, timestampEnd);
-    return false;
-  }
-  auto begin = index.lower_bound(timestampBegin);
-  auto end = index.upper_bound(timestampEnd);
-
-  hashesNumberWithinTimestamps = static_cast<uint32_t>(std::distance(begin, end));
-
-  for (auto iter = begin; iter != end && hashesNumber < hashesNumberLimit; ++iter){
-    ++hashesNumber;
-    hashes.emplace_back(iter->second);
-  }
-  return hashesNumber > 0;
-}
-
-void TimestampBlocksIndex::clear() {
-  index.clear();
-}
-
-void TimestampBlocksIndex::serialize(ISerializer& s) {
-  s(index, "index");
-}
-
 bool TimestampTransactionsIndex::add(uint64_t timestamp, const Crypto::Hash& hash) {
   index.emplace(timestamp, hash);
   return true;
@@ -146,67 +103,6 @@ void TimestampTransactionsIndex::clear() {
 
 void TimestampTransactionsIndex::serialize(ISerializer& s) {
   s(index, "index");
-}
-
-GeneratedTransactionsIndex::GeneratedTransactionsIndex() : lastGeneratedTxNumber(0) {
-
-}
-
-bool GeneratedTransactionsIndex::add(const Block& block) {
-  uint32_t blockHeight = boost::get<BaseInput>(block.baseTransaction.inputs.front()).blockIndex;
-
-  if (index.size() != blockHeight) {
-    return false;
-  } 
-
-  bool status = index.emplace(blockHeight, lastGeneratedTxNumber + block.transactionHashes.size() + 1).second; //Plus miner tx
-  if (status) {
-    lastGeneratedTxNumber += block.transactionHashes.size() + 1;
-  }
-  return status;
-}
-
-bool GeneratedTransactionsIndex::remove(const Block& block) {
-  uint32_t blockHeight = boost::get<BaseInput>(block.baseTransaction.inputs.front()).blockIndex;
-
-  if (blockHeight != index.size() - 1) {
-    return false;
-  }
-
-  auto iter = index.find(blockHeight);
-  assert(iter != index.end());
-  index.erase(iter);
-
-  if (blockHeight != 0) {
-    iter = index.find(blockHeight - 1);
-    assert(iter != index.end());
-    lastGeneratedTxNumber = iter->second;
-  } else {
-    lastGeneratedTxNumber = 0;
-  }
-  
-  return true;
-}
-
-bool GeneratedTransactionsIndex::find(uint32_t height, uint64_t& generatedTransactions) {
-  if (height > std::numeric_limits<uint32_t>::max()) {
-    return false;
-  }
-  auto iter = index.find(height);
-  if (iter == index.end()) {
-    return false;
-  }
-  generatedTransactions = iter->second;
-  return true;
-}
-
-void GeneratedTransactionsIndex::clear() {
-  index.clear();
-}
-
-void GeneratedTransactionsIndex::serialize(ISerializer& s) {
-  s(index, "index");
-  s(lastGeneratedTxNumber, "lastGeneratedTxNumber");
 }
 
 bool OrphanBlocksIndex::add(const Block& block) {

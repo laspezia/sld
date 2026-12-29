@@ -16,7 +16,7 @@ public:
 
   void addLogger(ILogger& logger);
   void removeLogger(ILogger& logger);
-  virtual void operator()(const std::string& category, Level level, boost::posix_time::ptime time, const std::string& body) override;
+  virtual void operator()(const std::string& category, Level level, LogTime time, const std::string& body) override;
 
 protected:
   std::vector<ILogger*> loggers;

@@ -28,6 +28,7 @@ namespace CryptoNote {
 HttpResponse::HTTP_STATUS HttpParser::parseResponseStatusFromString(const std::string& status) {
   if (status == "200 OK" || status == "200 Ok") return CryptoNote::HttpResponse::STATUS_200;
   else if (status.substr(0, 4) == "401 ") return CryptoNote::HttpResponse::STATUS_401;
+  else if (status.substr(0, 4) == "403 ") return CryptoNote::HttpResponse::STATUS_403;
   else if (status == "404 Not Found") return CryptoNote::HttpResponse::STATUS_404;
   else if (status == "500 Internal Server Error") return CryptoNote::HttpResponse::STATUS_500;
   else throw std::system_error(make_error_code(CryptoNote::error::HttpParserErrorCodes::UNEXPECTED_SYMBOL),
@@ -36,6 +37,21 @@ HttpResponse::HTTP_STATUS HttpParser::parseResponseStatusFromString(const std::s
   return CryptoNote::HttpResponse::STATUS_200; //unaccessible
 }
 
+
+namespace {
+
+// Anybody can come to an open RPC port, so what it sends is limited. Answers of our own node are not.
+const size_t MAX_LINE = 16 * 1024;
+const size_t MAX_HEADERS = 100;
+const size_t MAX_BODY = 32 * 1024 * 1024;
+
+void checkLine(const std::string& line) {
+  if (line.size() > MAX_LINE) {
+    throw std::runtime_error("HTTP: a line is too long");
+  }
+}
+
+}
 
 void HttpParser::receiveRequest(std::istream& stream, HttpRequest& request) {
   readWord(stream, request.method);
@@ -48,6 +64,9 @@ void HttpParser::receiveRequest(std::istream& stream, HttpRequest& request) {
 
   std::string body;
   size_t bodyLen = getBodyLen(request.headers);
+  if (bodyLen > MAX_BODY) {
+    throw std::runtime_error("HTTP: the request is too big");
+  }
   if (bodyLen) {
     readBody(stream, request.body, bodyLen);
   }
@@ -110,6 +129,7 @@ void HttpParser::readWord(std::istream& stream, std::string& word) {
   stream.get(c);
   while (stream.good() && c != ' ' && c != '\r') {
     word += c;
+    checkLine(word);
     stream.get(c);
   }
 
@@ -128,6 +148,9 @@ void HttpParser::readHeaders(std::istream& stream, HttpRequest::Headers& headers
   std::string value;
 
   while (readHeader(stream, name, value)) {
+    if (headers.size() >= MAX_HEADERS) {
+      throw std::runtime_error("HTTP: too many headers");
+    }
     headers[name] = value; //use insert
     name.clear();
     value.clear();
@@ -160,9 +183,11 @@ bool HttpParser::readHeader(std::istream& stream, std::string& name, std::string
 
     if (isName) {
       name += c;
+      checkLine(name);
       stream.get(c);
     } else {
       value += c;
+      checkLine(value);
       stream.get(c);
     }
   }

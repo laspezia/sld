@@ -40,6 +40,7 @@ public:
   const std::vector<std::string>& getSeedNodeNames() const { return seedNodeNames; }
 
   bool getHideMyPort() const;
+  bool getUpnp() const { return upnp; }
   std::string getConfigFolder() const;
 
   void setP2pStateFilename(const std::string& filename);
@@ -69,6 +70,7 @@ private:
   std::vector<std::string> exclusiveNodeNames;
   std::vector<std::string> seedNodeNames;
   bool hideMyPort;
+  bool upnp = true;
   std::string configFolder;
   std::string p2pStateFilename;
   bool testnet;

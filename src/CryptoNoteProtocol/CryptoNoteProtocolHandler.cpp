@@ -4,8 +4,6 @@
 #include "CryptoNoteProtocolHandler.h"
 
 #include <future>
-#include <boost/scope_exit.hpp>
-#include <boost/uuid/uuid_io.hpp>
 #include <System/Dispatcher.h>
 
 #include "CryptoNoteCore/CryptoNoteBasicImpl.h"
@@ -16,6 +14,7 @@
 #include "P2p/LevinProtocol.h"
 
 #include "Common/ConsoleTools.h"
+#include "Common/ScopeExit.h"
 #include "zrainbow.h"
 // --------------------------------
 
@@ -25,6 +24,12 @@ using namespace Common;
 namespace CryptoNote {
 
 namespace {
+
+// An honest node asks for BLOCKS_SYNCHRONIZING_DEFAULT_COUNT blocks at a time.
+const size_t MAX_REQUESTED_OBJECTS = 1000;
+const size_t MAX_POOL_HASHES = 100000;
+// Its pool may differ from ours, but not in everything it sends.
+const uint32_t MAX_WRONG_TRANSACTIONS = 100;
 
 	template<class t_parametr>
 	bool post_notify(IP2pEndpoint& p2p, typename t_parametr::request& arg, const CryptoNoteConnectionContext& context) {
@@ -86,7 +91,8 @@ void CryptoNoteProtocolHandler::onConnectionClosed(CryptoNoteConnectionContext& 
     m_observerManager.notify(&ICryptoNoteProtocolObserver::lastKnownBlockHeightUpdated, m_observedHeight);
   }
 
-  if (context.m_state != CryptoNoteConnectionContext::state_befor_handshake) {
+  if (context.m_is_counted) {
+    context.m_is_counted = false;
     m_peersCount--;
     m_observerManager.notify(&ICryptoNoteProtocolObserver::peerCountUpdated, m_peersCount.load());
   }
@@ -110,10 +116,6 @@ bool CryptoNoteProtocolHandler::start_sync(CryptoNoteConnectionContext& context)
   }
 
   return true;
-}
-// --------------------------------
-bool CryptoNoteProtocolHandler::get_stat_info(core_stat_info& stat_inf) {
-	return m_core.get_stat_info(stat_inf);
 }
 // --------------------------------
 void CryptoNoteProtocolHandler::log_connections() {
@@ -144,8 +146,7 @@ void CryptoNoteProtocolHandler::log_connections() {
 		std::cout 
 			<< (cntxt.m_is_income ? teal : khaki )
 			<< std::string(cntxt.m_is_income ? "[INC]\t" : "[OUT]\t") 
-			<< Common::ipAddressToString(cntxt.m_remote_ip)
-			<< ":" + std::to_string(cntxt.m_remote_port)
+			<< cntxt.m_remote
 			<< "\t"
 			<< peer_id
 			<< "\t"
@@ -187,6 +188,14 @@ bool CryptoNoteProtocolHandler::process_payload_sync_data(const CORE_SYNC_DATA& 
   if (context.m_state == CryptoNoteConnectionContext::state_befor_handshake && !is_inital)
     return true;
 
+  // The height is only a claim, but it is shown as the height of the network, and a wallet waits for it. The chain cannot
+  // be twice as long as its age allows.
+  const uint64_t age = static_cast<uint64_t>(time(nullptr)) - std::min<uint64_t>(FIRST_BLOCK_TIMESTAMP_Z, time(nullptr));
+  if (hshd.current_height == 0 || (hshd.current_height > 2 * age / m_currency.difficultyTarget() && hshd.current_height > get_current_blockchain_height() + 1000000)) {
+    logger(Logging::DEBUGGING) << context << "claims an impossible height " << hshd.current_height;
+    return false;
+  }
+
   if (context.m_state == CryptoNoteConnectionContext::state_synchronizing) {
   } else if (m_core.have_block(hshd.top_id)) {
     if (is_inital) {
@@ -213,6 +222,7 @@ bool CryptoNoteProtocolHandler::process_payload_sync_data(const CORE_SYNC_DATA& 
   context.m_remote_blockchain_height = hshd.current_height;
 
   if (is_inital) {
+    context.m_is_counted = true;
     m_peersCount++;
     m_observerManager.notify(&ICryptoNoteProtocolObserver::peerCountUpdated, m_peersCount.load());
   }
@@ -220,7 +230,7 @@ bool CryptoNoteProtocolHandler::process_payload_sync_data(const CORE_SYNC_DATA& 
   return true;
 }
 // --------------------------------
-bool CryptoNoteProtocolHandler::get_payload_sync_data(CORE_SYNC_DATA& hshd) {
+bool CryptoNoteProtocolHandler::get_payload_sync_data(CORE_SYNC_DATA& hshd) const {
 
 	uint32_t current_height;
 	m_core.get_blockchain_top(current_height, hshd.top_id);
@@ -292,7 +302,7 @@ int CryptoNoteProtocolHandler::handle_notify_new_block(int command, NOTIFY_NEW_B
 				<< context 
 				<< "Transaction verification failed in the incoming block, dropping connection";
 				
-			context.m_state = CryptoNoteConnectionContext::state_shutdown;
+			context.misbehaved();
 			
 			return 1;
 		}
@@ -310,7 +320,7 @@ int CryptoNoteProtocolHandler::handle_notify_new_block(int command, NOTIFY_NEW_B
 			<< context 
 			<< "Incoming block verification failed, dropping connection";
 
-		context.m_state = CryptoNoteConnectionContext::state_shutdown;
+		context.misbehaved();
 		
 		return 1;
 	}
@@ -358,6 +368,10 @@ int CryptoNoteProtocolHandler::handle_notify_new_transactions(int command, NOTIF
     m_core.handle_incoming_tx(asBinaryArray(*tx_blob_it), tvc, false);
     if (tvc.m_verification_failed) {
       logger(Logging::INFO) << context << "Tx verification failed";
+      if (!tvc.m_tx_fee_too_small && ++context.m_wrong_transactions > MAX_WRONG_TRANSACTIONS) {
+        context.misbehaved();
+        return 1;
+      }
     }
     if (!tvc.m_verification_failed && tvc.m_should_be_relayed) {
       ++tx_blob_it;
@@ -380,6 +394,11 @@ int CryptoNoteProtocolHandler::handle_request_get_objects(int command, NOTIFY_RE
 		<< context 
 		<< "NOTIFY_REQUEST_GET_OBJECTS";
 		
+	if (arg.blocks.size() + arg.txs.size() > MAX_REQUESTED_OBJECTS) {
+		context.misbehaved();
+		return 1;
+	}
+
 	NOTIFY_RESPONSE_GET_OBJECTS::request rsp;
 	
 	if (!m_core.handle_get_objects(arg, rsp)) {
@@ -413,7 +432,7 @@ int CryptoNoteProtocolHandler::handle_response_get_objects(int command, NOTIFY_R
   if (context.m_last_response_height > arg.current_blockchain_height) {
     logger(Logging::ERROR) << context << "sent wrong NOTIFY_HAVE_OBJECTS: arg.m_current_blockchain_height=" << arg.current_blockchain_height
       << " < m_last_response_height=" << context.m_last_response_height << ", dropping connection";
-    context.m_state = CryptoNoteConnectionContext::state_shutdown;
+    context.shutdown();  // it may have switched to another branch meanwhile
     return 1;
   }
 
@@ -426,9 +445,8 @@ int CryptoNoteProtocolHandler::handle_response_get_objects(int command, NOTIFY_R
     ++count;
     Block b;
     if (!fromBinaryArray(b, asBinaryArray(block_entry.block))) {
-      logger(Logging::ERROR) << context << "sent wrong block: failed to parse and validate block: \r\n"
-        << toHex(asBinaryArray(block_entry.block)) << "\r\n dropping connection";
-      context.m_state = CryptoNoteConnectionContext::state_shutdown;
+      logger(Logging::ERROR) << context << "sent wrong block: failed to parse and validate block, dropping connection";
+      context.misbehaved();
       return 1;
     }
 
@@ -448,13 +466,13 @@ int CryptoNoteProtocolHandler::handle_response_get_objects(int command, NOTIFY_R
     if (req_it == context.m_requested_objects.end()) {
       logger(Logging::ERROR) << context << "sent wrong NOTIFY_RESPONSE_GET_OBJECTS: block with id=" << Common::podToHex(blockHash)
         << " wasn't requested, dropping connection";
-      context.m_state = CryptoNoteConnectionContext::state_shutdown;
+      context.misbehaved();
       return 1;
     }
     if (b.transactionHashes.size() != block_entry.txs.size()) {
       logger(Logging::ERROR) << context << "sent wrong NOTIFY_RESPONSE_GET_OBJECTS: block with id=" << Common::podToHex(blockHash)
         << ", transactionHashes.size()=" << b.transactionHashes.size() << " mismatch with block_complete_entry.m_txs.size()=" << block_entry.txs.size() << ", dropping connection";
-      context.m_state = CryptoNoteConnectionContext::state_shutdown;
+      context.misbehaved();
       return 1;
     }
 
@@ -465,14 +483,14 @@ int CryptoNoteProtocolHandler::handle_response_get_objects(int command, NOTIFY_R
     logger(Logging::ERROR, Logging::BRIGHT_RED) << context <<
       "returned not all requested objects (context.m_requested_objects.size()="
       << context.m_requested_objects.size() << "), dropping connection";
-    context.m_state = CryptoNoteConnectionContext::state_shutdown;
+    context.shutdown();
     return 1;
   }
 
   {
     m_core.pause_mining();
 
-    BOOST_SCOPE_EXIT_ALL(this) { m_core.update_block_template_and_resume_mining(); };
+    Tools::ScopeExit resume([this] { m_core.update_block_template_and_resume_mining(); });
 
     int result = processObjects(context, arg.blocks);
     if (result != 0) {
@@ -513,7 +531,7 @@ int CryptoNoteProtocolHandler::processObjects(CryptoNoteConnectionContext& conte
 					<< Common::podToHex(getBinaryArrayHash(asBinaryArray(tx_blob))) 
 					<< ", dropping connection";
 				  
-				context.m_state = CryptoNoteConnectionContext::state_shutdown;
+				context.misbehaved();
 				
 				return 1;
 			}
@@ -528,7 +546,7 @@ int CryptoNoteProtocolHandler::processObjects(CryptoNoteConnectionContext& conte
 				<< context 
 				<< "Block verification is failed, dropping connection";
 				
-			context.m_state = CryptoNoteConnectionContext::state_shutdown;
+			context.misbehaved();
 			
 			return 1;
 		} else if (bvc.m_marked_as_orphaned) {
@@ -569,7 +587,7 @@ int CryptoNoteProtocolHandler::handle_request_chain(int command, NOTIFY_REQUEST_
 
   if (arg.block_ids.empty()) {
     logger(Logging::ERROR, Logging::BRIGHT_RED) << context << "Failed to handle NOTIFY_REQUEST_CHAIN. block_ids is empty";
-    context.m_state = CryptoNoteConnectionContext::state_shutdown;
+    context.misbehaved();
     return 1;
   }
 
@@ -665,6 +683,10 @@ int CryptoNoteProtocolHandler::handle_response_chain_entry(int command, NOTIFY_R
   logger(Logging::TRACE) << context << "NOTIFY_RESPONSE_CHAIN_ENTRY: m_block_ids.size()=" << arg.m_block_ids.size()
     << ", m_start_height=" << arg.start_height << ", m_total_height=" << arg.total_height;
 
+  if (context.m_state != CryptoNoteConnectionContext::state_synchronizing) {
+    return 1;  // nobody has asked
+  }
+
 	if (!arg.m_block_ids.size()) {                                                   
     logger(Logging::ERROR) << context << "sent empty m_block_ids, dropping connection";
     context.m_state = CryptoNoteConnectionContext::state_shutdown;                 
@@ -680,22 +702,22 @@ int CryptoNoteProtocolHandler::handle_response_chain_entry(int command, NOTIFY_R
     return 1;                                                                      
   }                                                                                
 
-  context.m_remote_blockchain_height = arg.total_height;                           
+  if (arg.m_block_ids.size() > BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT || arg.total_height == 0 ||
+      arg.start_height + uint64_t(arg.m_block_ids.size()) - 1 > arg.total_height) {
+    logger(Logging::ERROR) << context << "sent wrong NOTIFY_RESPONSE_CHAIN_ENTRY, with m_total_height=" << arg.total_height
+      << ", m_start_height=" << arg.start_height << ", m_block_ids.size()=" << arg.m_block_ids.size();
+    context.misbehaved();
+    return 1;
+  }
+
+  context.m_remote_blockchain_height = arg.total_height;
   context.m_last_response_height = arg.start_height + static_cast<uint32_t>(arg.m_block_ids.size()) - 1;
 
-  if (context.m_last_response_height > context.m_remote_blockchain_height) {       
-    logger(Logging::ERROR)                                                         
-      << context                                                                   
-      << "sent wrong NOTIFY_RESPONSE_CHAIN_ENTRY, with \r\nm_total_height="        
-      << arg.total_height << "\r\nm_start_height=" << arg.start_height             
-      << "\r\nm_block_ids.size()=" << arg.m_block_ids.size();                      
-    context.m_state = CryptoNoteConnectionContext::state_shutdown;                 
-  }                                                                                
-
-  for (auto& bl_id : arg.m_block_ids) {                                            
-    if (!m_core.have_block(bl_id))                                                 
-      context.m_needed_objects.push_back(bl_id);                                   
-  }                                                                                
+  context.m_needed_objects.clear();
+  for (auto& bl_id : arg.m_block_ids) {
+    if (!m_core.have_block(bl_id))
+      context.m_needed_objects.push_back(bl_id);
+  }
 
   request_missing_objects(context, false);                                         
   return 1;                                                                        
@@ -710,6 +732,11 @@ int CryptoNoteProtocolHandler::handleRequestTxPool
 {
 
 	logger(Logging::TRACE) << context << "NOTIFY_REQUEST_TX_POOL: txs.size() = " << arg.txs.size();
+
+	if (arg.txs.size() > MAX_POOL_HASHES) {
+		context.misbehaved();
+		return 1;
+	}
 	
 	std::vector<Transaction> addedTransactions;                                      
 	std::vector<Crypto::Hash> deletedTransactions;                                   

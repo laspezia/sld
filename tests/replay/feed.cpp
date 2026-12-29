@@ -2,6 +2,7 @@
 #include <memory>
 
 #include "Common/StringTools.h"
+#include "CryptoNoteCore/ChainStore.h"
 #include "CryptoNoteCore/Checkpoints.h"
 #include "CryptoNoteCore/Core.h"
 #include "CryptoNoteCore/CoreConfig.h"
@@ -19,7 +20,7 @@ class CoreLog : public Logging::ILogger {
 public:
   explicit CoreLog(Report& report) : m_report(report) {}
 
-  void operator()(const std::string& category, Logging::Level level, boost::posix_time::ptime, const std::string& body) override {
+  void operator()(const std::string& category, Logging::Level level, Logging::LogTime, const std::string& body) override {
     std::string text;
     bool color = false;
     for (const char c : body) {
@@ -46,29 +47,15 @@ private:
   Report& m_report;
 };
 
-void cutIndex(const std::filesystem::path& folder, uint64_t count) {
-  std::fstream index(folder / "idx.data", std::ios::in | std::ios::out | std::ios::binary);
-  uint64_t present = 0;
-  if (!index.read(reinterpret_cast<char*>(&present), sizeof present)) {
-    throw std::runtime_error("no chain to cut in " + folder.string());
-  }
-  if (present > count) {
-    index.seekp(0);
-    index.write(reinterpret_cast<const char*>(&count), sizeof count);
-  }
-  std::cout << "the copy had " << present << " blocks, has " << std::min(present, count) << std::endl;
-}
-
 // The core writes the same bytes the network's daemon has written.
-bool sameFiles(const std::filesystem::path& a, const std::filesystem::path& b, uint32_t from, uint32_t to) {
+bool sameBlocks(const std::filesystem::path& a, const std::filesystem::path& b, uint32_t from, uint32_t to) {
   ChainFile first(a);
-  ChainFile second(b);
+  const ChainStore second(b, "chain.data");
   for (uint32_t at = from; at < to; at += 4096) {
     const uint32_t count = std::min(4096u, to - at);
     first.read(at, count);
-    second.read(at, count);
     for (uint32_t i = at; i < at + count; ++i) {
-      if (!std::ranges::equal(first.raw(i), second.raw(i))) {
+      if (!std::ranges::equal(first.raw(i), second.blockData(i))) {
         std::cout << "block " << i << " is stored differently\n";
         return false;
       }
@@ -87,13 +74,6 @@ void feedCore(const std::filesystem::path& source, const std::filesystem::path& 
 
   ChainFile chain(source);
   const uint32_t end = std::min(options.to, chain.size());
-  if (options.cut != 0) {
-    if (options.cut >= chain.size()) {
-      throw std::invalid_argument("--cut is longer than the chain");
-    }
-    cutIndex(target, chain.size() - options.cut);
-  }
-
   CoreLog log(report);
   auto owner = std::make_unique<core>(currency, nullptr, log);
   core& node = *owner;
@@ -111,6 +91,11 @@ void feedCore(const std::filesystem::path& source, const std::filesystem::path& 
   minerConfig.miningThreads = 0;
   if (!node.init(coreConfig, minerConfig, true)) {
     throw std::runtime_error("the core did not start");
+  }
+
+  if (options.cut != 0) {
+    std::cout << "taking off " << options.cut << " blocks" << std::endl;
+    node.rollback(options.cut);
   }
 
   const uint32_t begin = node.get_current_blockchain_height();
@@ -148,7 +133,7 @@ void feedCore(const std::filesystem::path& source, const std::filesystem::path& 
   node.deinit();
   owner.reset();  // the last blocks reach the disk only when the files are closed
 
-  if (height > begin && !sameFiles(source, target, begin, height)) {
+  if (height > begin && !sameBlocks(source, target, begin, height)) {
     report.add(height, {"the core stores blocks differently", ""});
   }
 }

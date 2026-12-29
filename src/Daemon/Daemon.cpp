@@ -4,13 +4,13 @@
 #include "rulez.h"
 #include "version.h"
 
-#include <boost/filesystem.hpp>
 #include <boost/program_options.hpp>
 
 #include "CryptoNoteConfig.h"
 
 #include "DaemonCommandsHandler.h"
 
+#include "Common/CommandLine.h"
 #include "Common/SignalHandler.h"
 #include "Common/PathTools.h"
 #include "crypto/hash.h"
@@ -30,6 +30,9 @@
 
 #include "zrainbow.h"
 
+#include <filesystem>
+#include <fstream>
+
 #if defined(WIN32)
 #include <crtdbg.h>
 #endif
@@ -42,7 +45,8 @@ namespace po = boost::program_options;
 
 namespace
 {
-  const command_line::arg_descriptor<std::string> arg_config_file = {"config-file", "Specify configuration file", std::string(CryptoNote::CRYPTONOTE_TICKER) + ".ini"};
+  const command_line::arg_descriptor<std::string> arg_config_file = {"config-file", "Settings file. By default sldd.conf next to the program, then sld.ini in the data directory", ""};
+  const command_line::arg_descriptor<uint32_t>    arg_rollback    = {"rollback", "Take so many last blocks off the chain, they will come from the network again", 0};
   const command_line::arg_descriptor<bool>        arg_os_version  = {"os-version", ""};
   const command_line::arg_descriptor<std::string> arg_log_file    = {"log-file", "", ""};
   const command_line::arg_descriptor<int>         arg_log_level   = {"log-level", "", 2}; // info level
@@ -97,18 +101,71 @@ JsonValue buildLoggerConfiguration(Level level, const std::string& logfile) {
   return loggerConfiguration;
 }
 //----------------------------------------------------------------------------------------------------------------------
-void renameDataDir() {
+// The settings are the same as in the command line, and the command line wins. Everything is commented out: the file made
+// by the program changes nothing until somebody edits it.
+const char SETTINGS_TEMPLATE[] = R"(# Settings of the Soldo daemon. Remove the # to change something, restart the daemon after that.
+# The same names work in the command line with two dashes in front, and there they are stronger.
 
-  std::string AppDir = Tools::getDefaultDataDirectory();
-  boost::filesystem::path AppDirPath(AppDir);
+# Where the chain is
+#data-dir = T:\BC\SLD
 
-  if (boost::filesystem::exists(AppDirPath)) {
-    return;
-  }
+# Nodes to connect to, a line for each: address or name with the port, [address]:port for IPv6
+#add-peer = node.example:33711
+#add-peer = 192.0.2.1:33711
+#add-peer = [2001:db8::1]:33711
 
-  std::string dataDirPrefix = AppDir.substr(0, AppDir.size() + 1 - sizeof(CRYPTONOTE_TICKER));
-}
+# Talk only to these nodes and nobody else
+#add-exclusive-node = node.example:33711
+
+# Where a new node learns about the others
+#seed-node = node.example:33711
+
+# Port for other nodes, and the address to listen at (all of them if it is not set)
+#p2p-bind-port = 33711
+#p2p-bind-ip = 192.0.2.1
+# The port that is open on the router, if it is another one
+#p2p-external-port = 33711
+# Do not ask the router to open the port
+#no-upnp = true
+# Do not tell the others how to reach this node
+#hide-my-port = true
+
+# Port for wallets. Only the programs on this computer can reach it while the address is 127.0.0.1
+#rpc-bind-port = 33712
+#rpc-bind-ip = 127.0.0.1
+# A node open to other people's wallets: the commands that change something are refused
+#public = true
+# Site whose pages may use this node from a browser, * for any
+#rpc-allow-origin = https://explorer.example
+# Ask for a name and a password. Wallets cannot send them yet
+#rpc-user = name
+#rpc-password = password
+
+# 0 - errors only, 1 - warnings, 2 - what is going on, 3 - details, 4 - everything
+#log-level = 2
+#log-file = sldd.log
+# Work without the console, for a service
+#no-console = true
+
+# Mine to this address
+#start-mining = L...
+#mining-threads = 1
+)";
 //----------------------------------------------------------------------------------------------------------------------
+std::filesystem::path findSettings(const std::filesystem::path& programFolder, const std::filesystem::path& dataFolder) {
+  const std::filesystem::path own = programFolder / (std::string(CRYPTONOTE_TICKER) + "d.conf");
+  const std::filesystem::path old = dataFolder / (std::string(CRYPTONOTE_TICKER) + ".ini");
+  std::error_code ignore;
+  if (std::filesystem::exists(own, ignore)) {
+    return own;
+  }
+  if (std::filesystem::exists(old, ignore)) {
+    return old;
+  }
+  // Not a trouble if it cannot be written: a program folder is often closed.
+  std::ofstream(own) << SETTINGS_TEMPLATE;
+  return {};
+}
 //----------------------------------------------------------------------------------------------------------------------
 int main(int argc, char* argv[])
 {
@@ -120,8 +177,6 @@ int main(int argc, char* argv[])
   LoggerRef logger(logManager, "daemon");
 
   try {
-    renameDataDir();
-
     po::options_description desc_cmd_only("Command line options");
     po::options_description desc_cmd_sett("Command line options and settings options");
 
@@ -129,8 +184,9 @@ int main(int argc, char* argv[])
     command_line::add_arg(desc_cmd_only, command_line::arg_version);
     command_line::add_arg(desc_cmd_only, arg_os_version);
     // tools::get_default_data_dir() can't be called during static initialization
-    command_line::add_arg(desc_cmd_only, command_line::arg_data_dir, Tools::getDefaultDataDirectory());
+    command_line::add_arg(desc_cmd_sett, command_line::arg_data_dir, Tools::getDefaultDataDirectory());
     command_line::add_arg(desc_cmd_only, arg_config_file);
+    command_line::add_arg(desc_cmd_only, arg_rollback);
 
     command_line::add_arg(desc_cmd_sett, arg_log_file);
     command_line::add_arg(desc_cmd_sett, arg_log_level);
@@ -147,9 +203,11 @@ int main(int argc, char* argv[])
     desc_options.add(desc_cmd_only).add(desc_cmd_sett);
 
     po::variables_map vm;
+    std::string settingsFile;
     bool r = command_line::handle_error_helper(desc_options, [&]()
     {
-      po::store(po::parse_command_line(argc, argv, desc_options), vm);
+      // Without the list of positional options a word that belongs to nothing would be dropped silently.
+      po::store(po::command_line_parser(argc, argv).options(desc_options).positional({}).run(), vm);
 
       if (command_line::get_arg(vm, command_line::arg_help))
       {
@@ -164,18 +222,16 @@ int main(int argc, char* argv[])
         return false;
       }
 
-      std::string data_dir = command_line::get_arg(vm, command_line::arg_data_dir);
-      std::string config = command_line::get_arg(vm, arg_config_file);
-
-      boost::filesystem::path data_dir_path(data_dir);
-      boost::filesystem::path config_path(config);
-      if (!config_path.has_parent_path()) {
-        config_path = data_dir_path / config_path;
+      std::filesystem::path config = command_line::get_arg(vm, arg_config_file);
+      if (config.empty()) {
+        config = findSettings(std::filesystem::path(argv[0]).parent_path(), command_line::get_arg(vm, command_line::arg_data_dir));
+      } else if (!std::filesystem::exists(config)) {
+        throw std::runtime_error("no settings file " + config.string());
       }
-
-      boost::system::error_code ec;
-      if (boost::filesystem::exists(config_path, ec)) {
-        po::store(po::parse_config_file<char>(config_path.string<std::string>().c_str(), desc_cmd_sett), vm);
+      if (!config.empty()) {
+        std::ifstream file(config);
+        po::store(po::parse_config_file(file, desc_cmd_sett), vm);
+        settingsFile = config.string();
       }
       po::notify(vm);
       return true;
@@ -207,6 +263,9 @@ int main(int argc, char* argv[])
 	  }
 
     logger(INFO) << "Module folder: " << argv[0];
+    if (!settingsFile.empty()) {
+      logger(INFO) << "Settings: " << settingsFile;
+    }
 
     bool testnet_mode = command_line::get_arg(vm, arg_testnet_on);
     if (testnet_mode) {
@@ -291,6 +350,9 @@ int main(int argc, char* argv[])
       return 1;
     }
     logger(INFO) << "Core initialized OK";
+    if (const uint32_t blocks = command_line::get_arg(vm, arg_rollback)) {
+      ccore.rollback(blocks);
+    }
 
     // start components
     if (!command_line::has_arg(vm, arg_console)) {
@@ -298,7 +360,8 @@ int main(int argc, char* argv[])
     }
 
     logger(INFO) << "Starting core rpc server on address " << rpcConfig.getBindAddress();
-    rpcServer.start(rpcConfig.bindIp, rpcConfig.bindPort);
+    rpcServer.setAllowedOrigin(rpcConfig.allowedOrigin);
+    rpcServer.start(rpcConfig.bindIp, rpcConfig.bindPort, rpcConfig.user, rpcConfig.password);
 	rpcServer.set_public_node(rpcConfig.is_public_node);
     logger(INFO) << "Core rpc server started ok";
 

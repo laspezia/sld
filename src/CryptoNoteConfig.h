@@ -95,11 +95,8 @@ namespace CryptoNote
 
 		const std::size_t   X_MAX_OUTPUTS_COUNT_Z              		= 24; //max outputs per transa
 		const char     CRYPTONOTE_BLOCKS_FILENAME[]                  = "chain.data";
-		const char     CRYPTONOTE_BLOCKINDEXES_FILENAME[]            = "idx.data";
-		const char     CRYPTONOTE_BLOCKSCACHE_FILENAME[]             = "cache.data";
 		const char     CRYPTONOTE_POOLDATA_FILENAME[]                = "mempool.data";
 		const char     P2P_NET_DATA_FILENAME[]                       = "p2p.data";
-		const char     CRYPTONOTE_BLOCKCHAIN_INDICES_FILENAME[]      = "chainidx.data";
 		const char     MINER_CONFIG_FILE_NAME[]                      = "common.json";
 	} // parameters
 
@@ -177,9 +174,7 @@ namespace CryptoNote
 	const uint32_t P2P_DEFAULT_PING_CONNECTION_TIMEOUT           = 5000;          // 10 seconds
 	const uint64_t P2P_DEFAULT_INVOKE_TIMEOUT                    = 60 * 2 * 1000; // 2 minutes
 	const std::size_t   P2P_DEFAULT_HANDSHAKE_INVOKE_TIMEOUT     = 5000;          // 10 seconds
-	const char     P2P_STAT_TRUSTED_PUB_KEY[]                    = "ab99e468743e62c86e6d07a0db4f26db5fa6c46dc2ee899b459b3a205385d460";
 	
-	const uint32_t REBUILD_CACHE_DISPLAY_STEP					= 10000;
 
 	const std::initializer_list<const char*> SEED_NODES = {
 		"s1_soldo:33711",  
@@ -743,7 +738,6 @@ __attribute__((unused))
 
 } // CryptoNote
 
-#define ALLOW_DEBUG_COMMANDS
 ////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////

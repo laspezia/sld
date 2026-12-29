@@ -1,25 +1,20 @@
-// Copyright (c) 2011-2016 The Cryptonote developers
-// Copyright (c) 2014-2017 XDN-project developers
-// Distributed under the MIT/X11 software license, see the accompanying
-// file COPYING or http://www.opensource.org/licenses/mit-license.php.
-
 #pragma once
 
+#include <ctime>
 #include <list>
 #include <ostream>
+#include <string>
 #include <unordered_set>
 
-#include <boost/uuid/uuid.hpp>
-#include "Common/StringTools.h"
 #include "crypto/hash.h"
+#include "P2pProtocolTypes.h"
 
 namespace CryptoNote {
 
 struct CryptoNoteConnectionContext {
-  uint8_t version;
-  boost::uuids::uuid m_connection_id;
-  uint32_t m_remote_ip = 0;
-  uint32_t m_remote_port = 0;
+  uint8_t version = 0;
+  net_connection_id m_connection_id = 0;
+  NetworkAddress m_remote;
   bool m_is_income = false;
   time_t m_started = 0;
 
@@ -34,10 +29,22 @@ struct CryptoNoteConnectionContext {
   };
 
   state m_state = state_befor_handshake;
+  // The other side breaks the protocol or sends wrong blocks: do not talk to it for a while after the connection is closed.
+  bool m_misbehaved = false;
+  uint32_t m_wrong_transactions = 0;
+  // Included in the number of peers. Not everybody who comes gets there: a node of another network does not.
+  bool m_is_counted = false;
+
   std::list<Crypto::Hash> m_needed_objects;
   std::unordered_set<Crypto::Hash> m_requested_objects;
   uint32_t m_remote_blockchain_height = 0;
   uint32_t m_last_response_height = 0;
+
+  void shutdown() { m_state = state_shutdown; }
+  void misbehaved() {
+    m_state = state_shutdown;
+    m_misbehaved = true;
+  }
 };
 
 inline std::string get_protocol_state_string(CryptoNoteConnectionContext::state s) {
@@ -61,16 +68,8 @@ inline std::string get_protocol_state_string(CryptoNoteConnectionContext::state 
   }
 }
 
+inline std::ostream& operator<<(std::ostream& s, const CryptoNoteConnectionContext& context) {
+  return s << '[' << context.m_remote << (context.m_is_income ? " INC" : " OUT") << "] ";
 }
 
-namespace std {
-	inline std::ostream& operator << (std::ostream& s, const CryptoNote::CryptoNoteConnectionContext& context) {
-		return s 
-			<< "[" 
-			<< Common::ipAddressToString(context.m_remote_ip) 
-			<< ":" 
-			<< context.m_remote_port 
-			<< (context.m_is_income ? " INC" : " OUT") 
-			<< "] ";
-	}
 }

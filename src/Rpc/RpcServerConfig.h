@@ -22,6 +22,9 @@ public:
   std::string bindIp;
   uint16_t bindPort;
   bool is_public_node;
+  std::string user;
+  std::string password;
+  std::string allowedOrigin;
 };
 
 }

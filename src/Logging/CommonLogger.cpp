@@ -5,12 +5,23 @@
 
 #include "CommonLogger.h"
 
+#include <ctime>
+#include <iomanip>
+#include <sstream>
+
 namespace Logging {
 
 namespace {
 
-std::string formatPattern(const std::string& pattern, const std::string& category, Level level, boost::posix_time::ptime time) {
+std::string formatPattern(const std::string& pattern, const std::string& category, Level level, LogTime time) {
   std::stringstream s;
+  const std::time_t seconds = std::chrono::system_clock::to_time_t(time);
+  std::tm local{};
+#ifdef _WIN32
+  localtime_s(&local, &seconds);
+#else
+  localtime_r(&seconds, &local);
+#endif
 
   for (const char* p = pattern.c_str(); p && *p != 0; ++p) {
     if (*p == '%') {
@@ -22,10 +33,11 @@ std::string formatPattern(const std::string& pattern, const std::string& categor
         s << category;
         break;
       case 'D':
-        s << time.date();
+        s << std::put_time(&local, "%Y-%m-%d");
         break;
       case 'T':
-        s << time.time_of_day();
+        s << std::put_time(&local, "%H:%M:%S") << '.' << std::setw(3) << std::setfill('0')
+          << std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count() % 1000;
         break;
       case 'L':
         s << ILogger::LEVEL_NAMES[level];
@@ -43,7 +55,7 @@ std::string formatPattern(const std::string& pattern, const std::string& categor
 
 }
 
-void CommonLogger::operator()(const std::string& category, Level level, boost::posix_time::ptime time, const std::string& body) {
+void CommonLogger::operator()(const std::string& category, Level level, LogTime time, const std::string& body) {
   if (level <= logLevel && disabledCategories.count(category) == 0) {
     std::string body2 = body;
     if (!pattern.empty()) {

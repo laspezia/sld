@@ -9,7 +9,10 @@ if "%TGT%"=="" set TGT=Daemon
 
 set VS=C:\Program Files\Microsoft Visual Studio\18\Community
 set CMAKEDIR=%VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin
-set TREE=%~dp0~build
+rem The build folder takes about a gigabyte, SOLDO_BUILD moves it to another disk
+if "%SOLDO_BUILD%"=="" if exist T:\BC set SOLDO_BUILD=T:\BC\soldo-build\main
+if "%SOLDO_BUILD%"=="" set SOLDO_BUILD=%~dp0~build
+set TREE=%SOLDO_BUILD%
 if "%BOOST_ROOT%"=="" set BOOST_ROOT=Y:\boost_1_91_0
 
 "%CMAKEDIR%\cmake.exe" -S "%~dp0." -B "%TREE%" -G "Visual Studio 18 2026" -A x64 -DBOOST_ROOT="%BOOST_ROOT:\=/%" -DBOOST_LIBRARYDIR="%BOOST_ROOT:\=/%/lib64-msvc-14.5" >"%TEMP%\soldo-cmake.log" 2>&1

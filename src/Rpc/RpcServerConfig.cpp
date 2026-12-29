@@ -17,6 +17,9 @@ namespace CryptoNote {
     const command_line::arg_descriptor<std::string> arg_rpc_bind_ip = { "rpc-bind-ip", "", DEFAULT_RPC_IP };
     const command_line::arg_descriptor<uint16_t> arg_rpc_bind_port = { "rpc-bind-port", "", DEFAULT_RPC_PORT };
     const command_line::arg_descriptor<bool> arg_public_node {"public", "Prevent insecure commands at public nodes", false};
+    const command_line::arg_descriptor<std::string> arg_rpc_user = { "rpc-user", "Name to ask from those who use RPC", "" };
+    const command_line::arg_descriptor<std::string> arg_rpc_password = { "rpc-password", "Password to ask from those who use RPC. Wallets cannot send it yet", "" };
+    const command_line::arg_descriptor<std::string> arg_rpc_allow_origin = { "rpc-allow-origin", "Site whose pages may use RPC from a browser, * for any. Any for a public node, none otherwise", "" };
   }
 
 
@@ -32,6 +35,9 @@ void RpcServerConfig::initOptions(boost::program_options::options_description& d
 	command_line::add_arg(desc, arg_rpc_bind_port);
 //$$$$
 	command_line::add_arg(desc, arg_public_node);
+	command_line::add_arg(desc, arg_rpc_user);
+	command_line::add_arg(desc, arg_rpc_password);
+	command_line::add_arg(desc, arg_rpc_allow_origin);
 //$$$$	
 }
 //$$$$
@@ -39,6 +45,12 @@ void RpcServerConfig::init(const boost::program_options::variables_map& vm)  {
 	bindIp = command_line::get_arg(vm, arg_rpc_bind_ip);
 	bindPort = command_line::get_arg(vm, arg_rpc_bind_port);
 	is_public_node = command_line::get_arg(vm, arg_public_node);
+	user = command_line::get_arg(vm, arg_rpc_user);
+	password = command_line::get_arg(vm, arg_rpc_password);
+	allowedOrigin = command_line::get_arg(vm, arg_rpc_allow_origin);
+	if (allowedOrigin.empty() && is_public_node) {
+		allowedOrigin = "*";
+	}
 }
 //$$$$
 }

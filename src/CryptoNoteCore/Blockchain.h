@@ -5,19 +5,16 @@
 #pragma once
 
 #include <atomic>
-
-#include "google/sparse_hash_set"
-#include "google/sparse_hash_map"
+#include <memory>
 
 #include "Common/ObserverManager.h"
 #include "Common/Util.h"
-#include "CryptoNoteCore/BlockIndex.h"
 #include "CryptoNoteCore/Checkpoints.h"
 #include "CryptoNoteCore/Currency.h"
-#include "CryptoNoteCore/DepositIndex.h"
 #include "CryptoNoteCore/IBlockchainStorageObserver.h"
 #include "CryptoNoteCore/ITransactionValidator.h"
-#include "CryptoNoteCore/SwappedVector.h"
+#include "CryptoNoteCore/ChainStore.h"
+#include "CryptoNoteCore/StoredBlocks.h"
 #include "CryptoNoteCore/CryptoNoteFormatUtils.h"
 #include "CryptoNoteCore/TransactionPool.h"
 #include "CryptoNoteCore/BlockchainIndices.h"
@@ -73,8 +70,6 @@ namespace CryptoNote {
     bool getBlockByHash(const Crypto::Hash &h, Block &blk);
     bool getBlockHeight(const Crypto::Hash& blockId, uint32_t& blockHeight);
 
-    template<class archive_t> void serialize(archive_t & ar, const unsigned int version);
-
     bool haveTransaction(const Crypto::Hash &id);
     bool haveTransactionKeyImagesAsSpent(const Transaction &tx);
 
@@ -87,7 +82,6 @@ namespace CryptoNote {
 //    uint8_t get_block_major_version_for_height(uint64_t height) const;
 
     bool addNewBlock(const Block& bl_, block_verification_context& bvc);
-    bool resetAndSetGenesisBlock(const Block& b);
     bool haveBlock(const Crypto::Hash& id);
     size_t getTotalTransactions();
     std::vector<Crypto::Hash> buildSparseChain();
@@ -115,10 +109,6 @@ namespace CryptoNote {
     bool getBlockIdsByTimestamp(uint64_t timestampBegin, uint64_t timestampEnd, uint32_t blocksNumberLimit, std::vector<Crypto::Hash>& hashes, uint32_t& blocksNumberWithinTimestamps);
     bool getTransactionIdsByPaymentId(const Crypto::Hash& paymentId, std::vector<Crypto::Hash>& transactionHashes);
     bool isBlockInMainChain(const Crypto::Hash& blockId);
-    uint64_t fullDepositAmount() const;
-    uint64_t depositAmountAtHeight(size_t height) const;
-//    uint64_t fullDepositInterest() const;
-    uint64_t depositInterestAtHeight(size_t height) const;
     uint64_t coinsEmittedAtHeight(uint64_t height);
     uint64_t difficultyAtHeight(uint64_t height);
     bool isInCheckpointZone(const uint32_t height);
@@ -133,13 +123,10 @@ namespace CryptoNote {
       std::lock_guard<std::recursive_mutex> lk(m_blockchain_lock);
 
       for (const auto& bl_id : block_ids) {
-        uint32_t height = 0;
-        if (!m_blockIndex.getBlockHeight(bl_id, height)) {
-          missed_bs.push_back(bl_id);
+        if (const auto height = m_store->blockHeight(bl_id)) {
+          blocks.push_back(m_blocks[*height].bl);
         } else {
-          if (!(height < m_blocks.size())) { logger(Logging::ERROR, Logging::BRIGHT_RED) << "Internal error: bl_id=" << Common::podToHex(bl_id)
-            << " have index record with offset=" << height << ", bigger then m_blocks.size()=" << m_blocks.size(); return false; }
-            blocks.push_back(m_blocks[height].bl);
+          missed_bs.push_back(bl_id);
         }
       }
 
@@ -151,11 +138,10 @@ namespace CryptoNote {
       std::lock_guard<decltype(m_blockchain_lock)> bcLock(m_blockchain_lock);
 
       for (const auto& tx_id : txs_ids) {
-        auto it = m_transactionMap.find(tx_id);
-        if (it == m_transactionMap.end()) {
-          missed_txs.push_back(tx_id);
+        if (const auto position = m_store->transaction(tx_id)) {
+          txs.push_back(transactionByIndex(*position).tx);
         } else {
-          txs.push_back(transactionByIndex(it->second).tx);
+          missed_txs.push_back(tx_id);
         }
       }
     }
@@ -181,31 +167,12 @@ namespace CryptoNote {
     void print_blockchain_index();
     void print_blockchain_outs(const std::string& file);
 
-    struct TransactionIndex {
-      uint32_t block;
-      uint16_t transaction;
+    using TransactionIndex = TransactionPosition;
 
-      void serialize(ISerializer& s) {
-        s(block, "block");
-        s(transaction, "tx");
-      }
-    };
-
-bool rollbackBlockchainTo(uint32_t height);
+    // Takes the blocks above the height off the end of the chain. false: there are none
+    bool rollbackBlockchainTo(uint32_t height);
 bool have_tx_keyimg_as_spent(const Crypto::KeyImage &key_im);
   private:
-
-    struct MultisignatureOutputUsage {
-      TransactionIndex transactionIndex;
-      uint16_t outputIndex;
-      bool isUsed;
-
-      void serialize(ISerializer& s) {
-        s(transactionIndex, "txindex");
-        s(outputIndex, "outindex");
-        s(isUsed, "used");
-      }
-    };
 
     struct TransactionEntry {
       Transaction tx;
@@ -235,10 +202,7 @@ bool have_tx_keyimg_as_spent(const Crypto::KeyImage &key_im);
       }
     };
 
-    typedef google::sparse_hash_set<Crypto::KeyImage> key_images_container;
     typedef std::unordered_map<Crypto::Hash, BlockEntry> blocks_ext_by_hash;
-    typedef google::sparse_hash_map<uint64_t, std::vector<std::pair<TransactionIndex, uint16_t>>> outputs_container; //Crypto::Hash - tx hash, size_t - index of out in transaction
-    typedef google::sparse_hash_map<uint64_t, std::vector<MultisignatureOutputUsage>> MultisignatureOutputsContainer;
 
     const Currency& m_currency;
     tx_memory_pool& m_tx_pool;
@@ -246,54 +210,40 @@ bool have_tx_keyimg_as_spent(const Crypto::KeyImage &key_im);
     Crypto::cn_context m_cn_context;
     Tools::ObserverManager<IBlockchainStorageObserver> m_observerManager;
 
-    key_images_container m_spent_keys;
     size_t m_current_block_cumul_sz_limit;
     blocks_ext_by_hash m_alternative_chains; // Crypto::Hash -> block_extended_info
-    outputs_container m_outputs;
 
     std::string m_config_folder;
     Checkpoints m_checkpoints;
     std::atomic<bool> m_is_in_checkpoint_zone;
 
-    typedef SwappedVector<BlockEntry> Blocks;
-    typedef std::unordered_map<Crypto::Hash, uint32_t> BlockMap;
-    typedef std::unordered_map<Crypto::Hash, TransactionIndex> TransactionMap;
-//    typedef BasicUpgradeDetector<Blocks> UpgradeDetector;
+    typedef StoredBlocks<BlockEntry> Blocks;
 
-    friend class BlockCacheSerializer;
-    friend class BlockchainIndicesSerializer;
-
+    std::unique_ptr<ChainStore> m_store;
     Blocks m_blocks;
-    CryptoNote::BlockIndex m_blockIndex;
-    CryptoNote::DepositIndex m_depositIndex;
-    TransactionMap m_transactionMap;
-    MultisignatureOutputsContainer m_multisignatureOutputs;
 //    UpgradeDetector m_upgradeDetectorV2;
 //    UpgradeDetector m_upgradeDetectorV3;
 //    UpgradeDetector m_upgradeDetectorV4;
 
-    PaymentIdIndex m_paymentIdIndex;
-    TimestampBlocksIndex m_timestampIndex;
-    GeneratedTransactionsIndex m_generatedTransactionsIndex;
     OrphanBlocksIndex m_orthanBlocksIndex;
 
     IntrusiveLinkedList<MessageQueue<BlockchainMessage>> m_messageQueueList;
 
     Logging::LoggerRef logger;
 
-    void rebuildCache();
-    bool storeCache();
+    static const uint32_t IMPORT_DISPLAY_STEP = 100000;
+    void importBlocks();
+    bool importBlock(const BlockEntry& block, uint64_t offset, uint32_t bytes);
     bool switch_to_alternative_blockchain(std::list<blocks_ext_by_hash::iterator>& alt_chain, bool discard_disconnected_chain);
     bool handle_alternative_block(const Block& b, const Crypto::Hash& id, block_verification_context& bvc, bool sendNewAlternativeBlockMessage = true);
     difficulty_type get_next_difficulty_for_alternative_chain(const std::list<blocks_ext_by_hash::iterator>& alt_chain, BlockEntry& bei);
-    void pushToDepositIndex(const BlockEntry& block, uint64_t interest);
     bool prevalidate_miner_transaction(const Block& b, uint32_t height);
     bool validate_miner_transaction(const Block& b, uint32_t height, size_t cumulativeBlockSize, uint64_t alreadyGeneratedCoins, uint64_t fee, uint64_t& reward, int64_t& emissionChange, const Crypto::Hash last_BlockHash = NULL_HASH);
     bool rollback_blockchain_switching(std::list<Block>& original_chain, size_t rollback_height);
     bool get_last_n_blocks_sizes(std::vector<size_t>& sz, size_t count);
-    bool add_out_to_get_random_outs(std::vector<std::pair<TransactionIndex, uint16_t>>& amount_outs, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS_outs_for_amount& result_outs, uint64_t amount, size_t i);
+    bool add_out_to_get_random_outs(COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS_outs_for_amount& result_outs, uint64_t amount, uint32_t index);
     bool is_tx_spendtime_unlocked(uint64_t unlock_time);
-    size_t find_end_of_allowed_index(const std::vector<std::pair<TransactionIndex, uint16_t>>& amount_outs);
+    uint32_t find_end_of_allowed_index(uint64_t amount) const;
     bool check_block_timestamp_main(const Block& b);
     bool check_block_timestamp(std::vector<uint64_t> timestamps, const Block& b);
     uint64_t get_adjusted_time();
@@ -312,16 +262,15 @@ bool have_tx_keyimg_as_spent(const Crypto::KeyImage &key_im);
     const TransactionEntry& transactionByIndex(TransactionIndex index);
     bool pushBlock(const Block& blockData, block_verification_context& bvc);
     bool pushBlock(const Block& blockData, const std::vector<Transaction>& transactions, block_verification_context& bvc);
-    bool pushBlock(BlockEntry& block);
+    void pushBlock(const BlockEntry& block, const Crypto::Hash& blockHash);
     void popBlock(const Crypto::Hash& blockHash);
     bool pushTransaction(BlockEntry& block, const Crypto::Hash& transactionHash, TransactionIndex transactionIndex);
+    bool indexTransaction(const Transaction& transaction, const Crypto::Hash& transactionHash, TransactionIndex transactionIndex, std::vector<uint32_t>& outputIndexes);
     void popTransaction(const Transaction& transaction, const Crypto::Hash& transactionHash);
     void popTransactions(const BlockEntry& block, const Crypto::Hash& minerTransactionHash);
     bool validateInput(const MultisignatureInput& input, const Crypto::Hash& transactionHash, const Crypto::Hash& transactionPrefixHash, const std::vector<Crypto::Signature>& transactionSignatures);
     bool removeLastBlock();
     bool checkCheckpoints(uint32_t& lastValidCheckpointHeight);    
-    bool storeBlockchainIndices();
-    bool loadBlockchainIndices();
 
     bool loadTransactions(const Block& block, std::vector<Transaction>& transactions);
     void saveTransactions(const std::vector<Transaction>& transactions);
@@ -349,40 +298,34 @@ bool have_tx_keyimg_as_spent(const Crypto::KeyImage &key_im);
 
   template<class visitor_t> bool Blockchain::scanOutputKeysForIndexes(const KeyInput& tx_in_to_key, visitor_t& vis, uint32_t* pmax_related_block_height) {
     std::lock_guard<std::recursive_mutex> lk(m_blockchain_lock);
-    auto it = m_outputs.find(tx_in_to_key.amount);
-    if (it == m_outputs.end() || !tx_in_to_key.outputIndexes.size())
+    if (tx_in_to_key.outputIndexes.empty())
       return false;
 
     std::vector<uint32_t> absolute_offsets = relative_output_offsets_to_absolute(tx_in_to_key.outputIndexes);
-    std::vector<std::pair<TransactionIndex, uint16_t>>& amount_outs_vec = it->second;
     size_t count = 0;
-    for (uint64_t i : absolute_offsets) {
-      if(i >= amount_outs_vec.size() ) {
-        logger(Logging::INFO) << "Wrong index in transaction inputs: " << i << ", expected maximum " << amount_outs_vec.size() - 1;
+    for (const uint32_t i : absolute_offsets) {
+      const auto position = m_store->output(tx_in_to_key.amount, i);
+      if (!position) {
+        logger(Logging::INFO) << "Wrong index in transaction inputs: " << i << ", there are " << m_store->outputCount(tx_in_to_key.amount)
+          << " outputs of " << tx_in_to_key.amount;
         return false;
       }
 
-      //auto tx_it = m_transactionMap.find(amount_outs_vec[i].first);
-      //if (!(tx_it != m_transactionMap.end())) { logger(ERROR, BRIGHT_RED) << "Wrong transaction id in output indexes: " << Common::podToHex(amount_outs_vec[i].first); return false; }
-
-      const TransactionEntry& tx = transactionByIndex(amount_outs_vec[i].first);
-
-      if (!(amount_outs_vec[i].second < tx.tx.outputs.size())) {
-        logger(Logging::ERROR, Logging::BRIGHT_RED)
-            << "Wrong index in transaction outputs: "
-            << amount_outs_vec[i].second << ", expected less then "
+      const TransactionEntry& tx = transactionByIndex(position->transaction);
+      if (position->output >= tx.tx.outputs.size()) {
+        logger(Logging::ERROR, Logging::BRIGHT_RED) << "Wrong index in transaction outputs: " << position->output << ", expected less then "
             << tx.tx.outputs.size();
         return false;
       }
 
-      if (!vis.handle_output(tx.tx, tx.tx.outputs[amount_outs_vec[i].second], amount_outs_vec[i].second)) {
+      if (!vis.handle_output(tx.tx, tx.tx.outputs[position->output], position->output)) {
         logger(Logging::INFO) << "Failed to handle_output for output no = " << count << ", with absolute offset " << i;
         return false;
       }
 
       if(count++ == absolute_offsets.size()-1 && pmax_related_block_height) {
-        if (*pmax_related_block_height < amount_outs_vec[i].first.block) {
-          *pmax_related_block_height = amount_outs_vec[i].first.block;
+        if (*pmax_related_block_height < position->transaction.block) {
+          *pmax_related_block_height = position->transaction.block;
         }
       }
     }

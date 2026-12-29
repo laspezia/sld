@@ -1,0 +1,428 @@
+// Real nodes in one program: they find each other, exchange blocks, and stand strangers who do not play by the rules.
+#include "check.h"
+#include "check_log.h"
+#include "check_node.h"
+
+#include <filesystem>
+#include <list>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <System/Context.h>
+#include <System/Dispatcher.h>
+#include <System/InterruptedException.h>
+#include <System/TcpConnection.h>
+#include <System/TcpConnector.h>
+#include <System/Timer.h>
+
+#include "Common/MemoryInputStream.h"
+#include "Common/VectorOutputStream.h"
+#include "CryptoNoteCore/Core.h"
+#include "CryptoNoteCore/CoreConfig.h"
+#include "CryptoNoteCore/MinerConfig.h"
+#include "CryptoNoteProtocol/CryptoNoteProtocolHandler.h"
+#include "P2p/LevinProtocol.h"
+#include "P2p/NetNode.h"
+#include "Serialization/BinaryInputStreamSerializer.h"
+#include "Serialization/BinaryOutputStreamSerializer.h"
+
+using namespace CryptoNote;
+using namespace std::chrono_literals;
+using System::IpAddress;
+
+namespace {
+
+Logging::LoggerGroup& silent = check::log();
+System::Dispatcher* dispatcher;
+
+const IpAddress V4 = *IpAddress::parse("127.0.0.1");
+const IpAddress V6 = *IpAddress::parse("::1");
+
+void pause(std::chrono::milliseconds time) { System::Timer(*dispatcher).sleep(time); }
+
+template <typename Condition>
+bool soon(Condition condition, std::chrono::milliseconds limit = 10s) {
+  const auto end = std::chrono::steady_clock::now() + limit;
+  while (!condition()) {
+    if (std::chrono::steady_clock::now() > end) {
+      return false;
+    }
+    pause(20ms);
+  }
+  return true;
+}
+
+NodeServer::Limits quick() {
+  NodeServer::Limits limits;
+  limits.handshake = 700ms;
+  limits.checkInterval = 100ms;
+  return limits;
+}
+
+class Node {
+public:
+  Node(uint16_t port, const std::vector<NetworkAddress>& peers = {}, NodeServer::Limits limits = {}, const std::string& bindIp = "127.0.0.1") :
+    port(port),
+    folder(std::filesystem::temp_directory_path() / ("soldo-check-peers-" + std::to_string(port))),
+    currency(CurrencyBuilder(silent).testnet(true).currency()),
+    core(currency, nullptr, silent),
+    protocol(currency, *dispatcher, core, nullptr, silent),
+    server(*dispatcher, protocol, silent) {
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder);
+    protocol.set_p2p_endpoint(&server);
+    core.set_cryptonote_protocol(&protocol);
+
+    NetNodeConfig config;
+    config.setTestnet(true);
+    config.setBindIp(bindIp);
+    config.setBindPort(port);
+    config.setConfigFolder(folder.string());
+    config.setP2pStateFilename("p2p.data");
+    std::vector<PeerlistEntry> entries;
+    for (const auto& peer : peers) {
+      entries.push_back({peer, 0, 0});
+    }
+    config.setPeers(entries);
+    server.limits = limits;
+    CoreConfig coreConfig;
+    coreConfig.configFolder = folder.string();
+    MinerConfig minerConfig;
+    minerConfig.miningThreads = 0;
+    started = server.init(config) && core.init(coreConfig, minerConfig, true);
+    running.emplace(*dispatcher, [this] { server.run(); });
+  }
+
+  ~Node() {
+    server.sendStopSignal();
+    running->get();
+    core.deinit();
+    core.set_cryptonote_protocol(nullptr);
+    server.deinit();
+    protocol.set_p2p_endpoint(nullptr);
+  }
+
+  uint32_t height() { return core.get_current_blockchain_height(); }
+  size_t incoming() { return server.get_connections_count() - server.get_outgoing_connections_count(); }
+
+  bool mine() { return check::mine(core); }
+
+  uint16_t port;
+  std::filesystem::path folder;
+  Currency currency;
+  CryptoNote::core core;
+  CryptoNoteProtocolHandler protocol;
+  NodeServer server;
+  bool started = false;
+  std::optional<System::Context<>> running;
+};
+
+// A stranger that says whatever it wants.
+class Stranger {
+public:
+  explicit Stranger(const Node& node, const IpAddress& ip = V4) :
+    connection(System::TcpConnector(*dispatcher).connect(ip, node.port)),
+    protocol(connection, [](uint32_t) { return size_t(1) << 26; }) {
+  }
+
+  template <typename Response = COMMAND_HANDSHAKE::response>
+  bool introduce(Response& response, PeerIdType id = 77, uint32_t myPort = 0) {
+    COMMAND_HANDSHAKE::request request{};
+    request.node_data.network_id = CRYPTONOTE_NETWORK;
+    request.node_data.network_id.bytes[0] += 1;
+    request.node_data.version = 1;
+    request.node_data.peer_id = id;
+    request.node_data.my_port = myPort;
+    request.node_data.local_time = static_cast<uint64_t>(time(nullptr));
+    request.payload_data = sync;
+    return protocol.invoke(COMMAND_HANDSHAKE::ID, request, response);
+  }
+
+  bool introduceTo(const Node& node) {
+    node.protocol.get_payload_sync_data(sync);
+    COMMAND_HANDSHAKE::response response;
+    return introduce(response);
+  }
+
+  void header(uint64_t signature, uint64_t size, uint32_t command) {
+    BinaryArray bytes(33);
+    memcpy(&bytes[0], &signature, 8);
+    memcpy(&bytes[8], &size, 8);
+    memcpy(&bytes[17], &command, 4);
+    connection.write(bytes.data(), bytes.size());
+  }
+
+  template <typename Message>
+  void notify(const typename Message::request& message) {
+    protocol.sendMessage(Message::ID, LevinProtocol::encode(message), false);
+  }
+
+  // The other side has closed the connection within the time
+  bool isClosed(std::chrono::milliseconds limit = 3s) {
+    System::Context<bool> reading(*dispatcher, [this] {
+      try {
+        uint8_t buffer[4096];
+        while (connection.read(buffer, sizeof buffer) != 0) {
+        }
+      } catch (const System::InterruptedException&) {
+        return false;
+      } catch (const std::exception&) {
+      }
+      return true;
+    });
+    System::Context<> timer(*dispatcher, [&] {
+      pause(limit);
+      reading.interrupt();
+    });
+    return reading.get();
+  }
+
+  System::TcpConnection connection;
+  LevinProtocol protocol;
+  mutable CORE_SYNC_DATA sync{1, {}};
+};
+
+const uint64_t SIGNATURE = 0x0101010101012101ull;
+
+}  // namespace
+
+TEST("nodes find each other by IPv4 and IPv6 and exchange blocks") {
+  Node a(45711, {}, {}, "");  // all addresses of both families
+  CHECK(a.started);
+  CHECK(a.mine() && a.mine());
+  CHECK(a.height() == 3);
+
+  Node b(45712, {{V4, 45711}});
+  Node c(45713, {{V6, 45711}});
+  CHECK(soon([&] { return b.height() == 3 && c.height() == 3; }));
+  CHECK(b.server.get_outgoing_connections_count() == 1 && c.server.get_outgoing_connections_count() == 1);
+  CHECK(a.incoming() == 2);
+
+  CHECK(a.mine());
+  CHECK(soon([&] { return b.height() == 4 && c.height() == 4; }));
+  CHECK(c.mine());
+  CHECK(soon([&] { return a.height() == 5 && b.height() == 5; }));
+}
+
+TEST("a node connects again after the other one has been restarted") {
+  Node b(45712, {{V4, 45711}});
+  {
+    Node a(45711);
+    CHECK(soon([&] { return a.incoming() == 1; }));
+  }
+  CHECK(soon([&] { return b.server.get_connections_count() == 0; }));
+  Node a(45711);
+  CHECK(soon([&] { return a.incoming() == 1; }, 30s));
+}
+
+// What an old daemon reads from the answer.
+struct OldPeer {
+  uint32_t ip;
+  uint32_t port;
+  uint64_t id;
+  uint64_t last_seen;
+};
+
+struct OldResponse {
+  basic_node_data node_data;
+  CORE_SYNC_DATA payload_data;
+  std::list<OldPeer> local_peerlist;
+
+  void serialize(ISerializer& s) {
+    KV_MEMBER(node_data)
+    KV_MEMBER(payload_data)
+    serializeAsBinary(local_peerlist, "local_peerlist", s);
+  }
+};
+
+TEST("an old node understands the answer and gets IPv4 nodes only") {
+  Node node(45711);
+  const uint64_t now = static_cast<uint64_t>(time(nullptr));
+  node.server.getPeerlistManager().addWhite({{*IpAddress::parse("1.2.3.4"), 33711}, 5, now - 60});
+  node.server.getPeerlistManager().addWhite({{*IpAddress::parse("2001:db8::7"), 33711}, 6, now - 30});
+
+  Stranger old(node);
+  OldResponse response{};
+  CHECK(old.introduce(response));
+  CHECK(response.payload_data.current_height == 1);
+  CHECK(response.local_peerlist.size() == 1);
+  CHECK(!response.local_peerlist.empty() && response.local_peerlist.front().ip == 0x04030201 && response.local_peerlist.front().port == 33711);
+
+  Stranger young(node);
+  COMMAND_HANDSHAKE::response full{};
+  CHECK(young.introduce(full, 78));
+  CHECK(full.peers.size() == 2);
+}
+
+TEST("garbage closes the connection") {
+  Node node(45711, {}, quick());
+  Stranger garbage(node);
+  garbage.header(0x1234, 10, 1001);
+  CHECK(garbage.isClosed());
+
+  Stranger huge(node);
+  huge.header(SIGNATURE, 90 * 1000 * 1000, COMMAND_HANDSHAKE::ID);
+  CHECK(huge.isClosed());
+
+  Stranger unreadable(node);
+  unreadable.protocol.sendMessage(COMMAND_HANDSHAKE::ID, BinaryArray(100, 0x55), true);
+  CHECK(unreadable.isClosed());
+}
+
+TEST("nothing is answered before the handshake") {
+  Node node(45711, {}, quick());
+  NOTIFY_REQUEST_GET_OBJECTS::request blocks;
+  blocks.blocks.push_back(node.currency.genesisBlockHash());
+  Stranger impatient(node);
+  impatient.notify<NOTIFY_REQUEST_GET_OBJECTS>(blocks);
+  CHECK(impatient.isClosed());
+
+  // The same question is fine after it.
+  Stranger polite(node);
+  CHECK(polite.introduceTo(node));
+  polite.notify<NOTIFY_REQUEST_GET_OBJECTS>(blocks);
+  LevinProtocol::Command answer;
+  do {
+    CHECK(polite.protocol.readCommand(answer));
+  } while (answer.command == NOTIFY_REQUEST_TX_POOL::ID);
+  NOTIFY_RESPONSE_GET_OBJECTS::request objects;
+  CHECK(answer.command == NOTIFY_RESPONSE_GET_OBJECTS::ID && LevinProtocol::decode(answer.buf, objects) && objects.blocks.size() == 1);
+}
+
+TEST("a second handshake, too many blocks and an impossible height close the connection") {
+  Node node(45711, {}, quick());
+  Stranger twice(node);
+  CHECK(twice.introduceTo(node));
+  COMMAND_HANDSHAKE::response response;
+  CHECK(!twice.introduce(response));
+  CHECK(twice.isClosed());
+
+  Stranger greedy(node);
+  CHECK(greedy.introduceTo(node));
+  NOTIFY_REQUEST_GET_OBJECTS::request blocks;
+  blocks.blocks.assign(5000, node.currency.genesisBlockHash());
+  greedy.notify<NOTIFY_REQUEST_GET_OBJECTS>(blocks);
+  CHECK(greedy.isClosed());
+
+  Stranger liar(node);
+  liar.sync = {4000000000u, {}};
+  COMMAND_HANDSHAKE::response ignored;
+  liar.introduce(ignored);
+  CHECK(liar.isClosed());
+  CHECK(node.protocol.getObservedHeight() < 10);
+  CHECK(soon([&] { return node.server.get_connections_count() == 0; }));
+  CHECK(node.protocol.getPeerCount() == 0);
+}
+
+TEST("who does not introduce itself is not kept, and nobody takes all the places") {
+  Node node(45711, {}, quick());
+  std::vector<std::unique_ptr<Stranger>> crowd;
+  for (size_t i = 0; i < node.server.limits.incomingFromAddress; ++i) {
+    crowd.push_back(std::make_unique<Stranger>(node));
+  }
+  CHECK(soon([&] { return node.server.get_connections_count() == crowd.size(); }));
+  Stranger extra(node);
+  CHECK(extra.isClosed(300ms));
+  CHECK(node.server.get_connections_count() == crowd.size());
+
+  CHECK(soon([&] { return node.server.get_connections_count() == 0; }, 3s));
+  Stranger late(node);
+  CHECK(late.introduceTo(node));
+}
+
+TEST("who breaks the rules is not talked to for a while") {
+  NodeServer::Limits limits = quick();
+  limits.banLoopback = true;
+  limits.ban = 1500ms;
+  Node node(45711, {}, limits);
+  Stranger bad(node);
+  bad.header(0x1234, 10, 1001);
+  CHECK(bad.isClosed());
+
+  Stranger again(node);
+  CHECK(again.isClosed(500ms));
+  pause(1600ms);
+  Stranger forgiven(node);
+  CHECK(forgiven.introduceTo(node));
+}
+
+TEST("a silent connection is closed") {
+  NodeServer::Limits limits = quick();
+  limits.silence = 500ms;
+  Node node(45711, {}, limits);
+  Stranger silentOne(node);
+  CHECK(silentOne.introduceTo(node));
+  CHECK(silentOne.isClosed());
+}
+
+TEST("home addresses are told and believed only at home") {
+  const uint64_t now = 1000000;
+  const auto peer = [&](const char* ip, uint64_t age = 10) { return PeerlistEntry{{*IpAddress::parse(ip), 33711}, 1, now - age}; };
+  const IpAddress neighbour = *IpAddress::parse("192.168.1.2");
+  const IpAddress faraway = *IpAddress::parse("8.8.8.8");
+
+  PeerlistManager peers;
+  peers.merge({peer("192.168.1.3"), peer("1.2.3.4"), peer("127.0.0.1"), peer("fd00::1"), peer("2001:db8::1")}, faraway);
+  CHECK(peers.get_gray_peers_count() == 2);
+  peers.merge({peer("192.168.1.3"), peer("fd00::1"), peer("::1")}, neighbour);
+  CHECK(peers.get_gray_peers_count() == 4);
+
+  peers.addWhite(peer("192.168.1.3"));
+  peers.addWhite(peer("1.2.3.4", 5));
+  peers.addManually({{*IpAddress::parse("5.6.7.8"), 1}, 1, 0});  // nobody has talked to it yet
+  CHECK(peers.get_gray_peers_count() == 2 && peers.get_white_peers_count() == 3);
+  CHECK(peers.tell(faraway, 250).size() == 1);
+  CHECK(peers.tell(neighbour, 250).size() == 2);
+  CHECK(peers.tell(neighbour, 1).size() == 1 && peers.tell(neighbour, 1)[0].adr.ip == *IpAddress::parse("1.2.3.4"));
+
+  PeerlistManager trusting;
+  trusting.setAllowPrivate(true);
+  trusting.merge({peer("192.168.1.3")}, faraway);
+  CHECK(trusting.get_gray_peers_count() == 1);
+
+  for (uint32_t i = 0; i < 1000; ++i) {
+    peers.merge({{{IpAddress::fromV4(0x08000000 + i), 1}, i, now - i}}, faraway);
+  }
+  CHECK(peers.get_gray_peers_count() == P2P_LOCAL_GRAY_PEERLIST_LIMIT);
+  CHECK(peers.gray().front().last_seen == now);
+}
+
+TEST("the list of nodes is saved, and the old file is read") {
+  PeerlistManager peers;
+  peers.addWhite({{*IpAddress::parse("1.2.3.4"), 33711}, 5, 100});
+  peers.addWhite({{*IpAddress::parse("2001:db8::7"), 33712}, 6, 200});
+  BinaryArray file;
+  Common::VectorOutputStream out(file);
+  BinaryOutputStreamSerializer writer(out);
+  peers.serialize(writer);
+
+  PeerlistManager loaded;
+  Common::MemoryInputStream in(file.data(), file.size());
+  BinaryInputStreamSerializer reader(in);
+  loaded.serialize(reader);
+  CHECK(loaded.white().size() == 2 && loaded.white()[0].adr.ip == *IpAddress::parse("2001:db8::7") && loaded.white()[1].adr.port == 33711);
+
+  BinaryArray old;
+  Common::VectorOutputStream oldOut(old);
+  BinaryOutputStreamSerializer s(oldOut);
+  uint8_t version = 1;
+  size_t white = 1, gray = 0;
+  uint32_t ip = 0x04030201, port = 33711;
+  uint64_t id = 9, seen = 300;
+  s(version, "version");
+  s.beginArray(white, "whitelist");
+  s(ip, "ip"); s(port, "port"); s(id, "id"); s(seen, "last_seen");
+  s.beginArray(gray, "graylist");
+  Common::MemoryInputStream oldIn(old.data(), old.size());
+  BinaryInputStreamSerializer oldReader(oldIn);
+  loaded.serialize(oldReader);
+  CHECK(loaded.white().size() == 1 && loaded.white()[0].adr.ip == *IpAddress::parse("1.2.3.4") && loaded.white()[0].last_seen == 300);
+}
+
+int main() {
+  System::Dispatcher d;
+  dispatcher = &d;
+  return check::run();
+}

@@ -20,6 +20,8 @@ const char* getStatusString(CryptoNote::HttpResponse::HTTP_STATUS status) {
     return "200 OK";
   case CryptoNote::HttpResponse::STATUS_401:
     return "401 Unauthorized";
+  case CryptoNote::HttpResponse::STATUS_403:
+    return "403 Forbidden";
   case CryptoNote::HttpResponse::STATUS_404:
     return "404 Not Found";
   case CryptoNote::HttpResponse::STATUS_500:
@@ -35,6 +37,8 @@ const char* getErrorBody(CryptoNote::HttpResponse::HTTP_STATUS status) {
   switch (status) {
   case CryptoNote::HttpResponse::STATUS_401:
     return "Authorization required\n";
+  case CryptoNote::HttpResponse::STATUS_403:
+    return "Forbidden\n";
   case CryptoNote::HttpResponse::STATUS_404:
     return "Requested url is not found\n";
   case CryptoNote::HttpResponse::STATUS_500:

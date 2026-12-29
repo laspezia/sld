@@ -16,7 +16,6 @@
 #include "../Rpc/CoreRpcServerCommandsDefinitions.h"
 #include "CryptoNoteFormatUtils.h"
 #include "CryptoNoteTools.h"
-#include "CryptoNoteStatInfo.h"
 #include "Miner.h"
 #include "TransactionExtra.h"
 #include "IBlock.h"
@@ -133,8 +132,13 @@ bool core::init(const CoreConfig& config, const MinerConfig& minerConfig, bool l
 	return load_state_data();
 }
 ////////////////////////////////////////////////////////////////////////////
-bool core::set_genesis_block(const Block& b) {
-	return m_blockchain.resetAndSetGenesisBlock(b);
+uint32_t core::rollback(uint32_t count) {
+	const uint32_t blocks = m_blockchain.getCurrentBlockchainHeight();
+	if (count != 0 && blocks > 1) {
+		m_blockchain.rollbackBlockchainTo(blocks - 1 - std::min(count, blocks - 1));
+		update_miner_block_template();
+	}
+	return m_blockchain.getCurrentBlockchainHeight();
 }
 ////////////////////////////////////////////////////////////////////////////
 bool core::load_state_data() {
@@ -211,16 +215,6 @@ bool core::handle_incoming_tx(const BinaryArray& tx_blob, tx_verification_contex
   //std::cout << "!"<< tx.inputs.size() << std::endl;
 
   return handleIncomingTransaction(tx, tx_hash, tx_blob.size(), tvc, keeped_by_block);
-}
-// --------------------------------
-
-bool core::get_stat_info(core_stat_info& st_inf) {
-	st_inf.mining_speed = m_miner->get_speed();
-	st_inf.alternative_blocks = m_blockchain.getAlternativeBlocksCount();
-	st_inf.blockchain_height = m_blockchain.getCurrentBlockchainHeight();
-	st_inf.tx_pool_size = m_mempool.get_transactions_count();
-	st_inf.top_block_id_str = Common::podToHex(m_blockchain.getTailId());
-	return true;
 }
 // --------------------------------
 

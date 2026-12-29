@@ -23,7 +23,7 @@
 #include "TcpConnection.h"
 
 #include <system/InterruptedException.h>
-#include <system/Ipv4Address.h>
+#include <system/NativeAddress.h>
 
 namespace System
 {
@@ -41,21 +41,23 @@ namespace System
 
     TcpListener::TcpListener(): dispatcher(nullptr) {}
 
-    TcpListener::TcpListener(Dispatcher &dispatcher, const Ipv4Address &address, uint16_t port): dispatcher(&dispatcher)
+    TcpListener::TcpListener(Dispatcher &dispatcher, const IpAddress &address, uint16_t port): dispatcher(&dispatcher)
     {
+        NativeAddress addressData = toNative(address, port);
         std::string message;
-        listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        family = addressData.family();
+        listener = socket(family, SOCK_STREAM, IPPROTO_TCP);
         if (listener == INVALID_SOCKET)
         {
             message = "socket failed, " + errorMessage(WSAGetLastError());
         }
         else
         {
-            sockaddr_in addressData;
-            addressData.sin_family = AF_INET;
-            addressData.sin_port = htons(port);
-            addressData.sin_addr.S_un.S_addr = htonl(address.getValue());
-            if (bind(listener, reinterpret_cast<sockaddr *>(&addressData), sizeof(addressData)) != 0)
+            if (addressData.family() == AF_INET6 && address.isAny() && !acceptBothFamilies(listener))
+            {
+                message = "setsockopt failed, " + errorMessage(WSAGetLastError());
+            }
+            else if (bind(listener, addressData.get(), addressData.size) != 0)
             {
                 message = "bind failed, " + errorMessage(WSAGetLastError());
             }
@@ -111,6 +113,7 @@ namespace System
         {
             assert(other.context == nullptr);
             listener = other.listener;
+            family = other.family;
             context = nullptr;
             other.dispatcher = nullptr;
         }
@@ -143,6 +146,7 @@ namespace System
         {
             assert(other.context == nullptr);
             listener = other.listener;
+            family = other.family;
             context = nullptr;
             other.dispatcher = nullptr;
         }
@@ -160,14 +164,14 @@ namespace System
         }
 
         std::string message;
-        SOCKET connection = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        SOCKET connection = socket(family, SOCK_STREAM, IPPROTO_TCP);
         if (connection == INVALID_SOCKET)
         {
             message = "socket failed, " + errorMessage(WSAGetLastError());
         }
         else
         {
-            uint8_t addresses[sizeof(sockaddr_in) * 2 + 32];
+            uint8_t addresses[sizeof(sockaddr_storage) * 2 + 32];
             DWORD received;
             TcpListenerContext context2;
             context2.hEvent = NULL;
@@ -176,8 +180,8 @@ namespace System
                     connection,
                     addresses,
                     0,
-                    sizeof(sockaddr_in) + 16,
-                    sizeof(sockaddr_in) + 16,
+                    sizeof(sockaddr_storage) + 16,
+                    sizeof(sockaddr_storage) + 16,
                     &received,
                     &context2)
                 == TRUE)

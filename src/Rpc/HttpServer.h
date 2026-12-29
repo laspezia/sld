@@ -26,6 +26,8 @@ public:
 
   HttpServer(System::Dispatcher& dispatcher, Logging::ILogger& log);
 
+  // A page in a browser may talk to us only from this site, "*" means any. Programs do not name their site.
+  void setAllowedOrigin(const std::string& origin) { m_allowedOrigin = origin; }
   void start(const std::string& address, uint16_t port, const std::string& user = "", const std::string& password = "");
   void stop();
 
@@ -46,6 +48,7 @@ private:
   System::TcpListener m_listener;
   std::unordered_set<System::TcpConnection*> m_connections;
   std::string m_credentials;
+  std::string m_allowedOrigin;
 };
 
 }

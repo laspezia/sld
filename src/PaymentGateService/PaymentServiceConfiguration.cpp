@@ -38,7 +38,7 @@ Configuration::Configuration() {
 
 void Configuration::initOptions(boost::program_options::options_description& desc) {
   desc.add_options()
-      ("bind-address", po::value<std::string>()->default_value("0.0.0.0"), "payment service bind address")
+      ("bind-address", po::value<std::string>()->default_value("127.0.0.1"), "payment service bind address. The service controls the money: open it to other computers only together with rpc-password")
       ("bind-port", po::value<uint16_t>()->default_value(CryptoNote::RPC_PAYS_PORT), "payment service bind port")
       ("rpc-user", po::value<std::string>()->default_value(""), "(optional) username to use the payment service")
       ("rpc-password", po::value<std::string>()->default_value(""), "(optional) password to use the payment service")
