@@ -176,7 +176,8 @@ namespace CryptoNote
 	const std::size_t   P2P_DEFAULT_HANDSHAKE_INVOKE_TIMEOUT     = 5000;          // 10 seconds
 	
 
-	const std::initializer_list<const char*> SEED_NODES = {
+	// "inline": one table for the whole program, not one for each file that includes this
+	inline constexpr const char* SEED_NODES[] = {
 		"s1_soldo:33711",  
 		"s2_soldo:33711",  
 		"s3_soldo:33711",  
@@ -191,11 +192,7 @@ namespace CryptoNote
 		const char* blockId;
 	};
 
-#ifdef __GNUC__
-__attribute__((unused))
-#endif
-
-	const std::initializer_list<CheckpointData> CHECKPOINTS = 
+	inline constexpr CheckpointData CHECKPOINTS[] = 
 	{
 		{ 10,       "9d9c8d35abe3df6d6b568ceaec0484ab4de90b117f449e3f20268d4c5157cd3c" },
 		{ 500,      "6484b98d348a8bb912ccac1f57bf489e79b2e7f182fbcd85f9e6fb6cb9b75020" },

@@ -33,10 +33,10 @@
 	#define CRYPTONOTE_ASSET_WALLET 				"sldw";
 
 
-	const std::string 		CRYPTONOTE_ASSET_WALLET_HD				=	"hdwallet";
-	const std::string 		CRYPTONOTE_ASSET_WALLET_ADDRESS_PREFIX	=	"L";
-	const std::string 		CRYPTONOTE_ASSET_LINK_COMMUNITY			=	"https://discord.gg/46xpPye";
-	const std::string 		GITHUB_URL								=	"https://github.com/monselice/sld.git";
+	inline const std::string 		CRYPTONOTE_ASSET_WALLET_HD				=	"hdwallet";
+	inline const std::string 		CRYPTONOTE_ASSET_WALLET_ADDRESS_PREFIX	=	"L";
+	inline const std::string 		CRYPTONOTE_ASSET_LINK_COMMUNITY			=	"https://discord.gg/46xpPye";
+	inline const std::string 		GITHUB_URL								=	"https://github.com/monselice/sld.git";
 	const uint64_t	 		ADDRESS_BASE58_PREFIX					=	117;
 
 #endif

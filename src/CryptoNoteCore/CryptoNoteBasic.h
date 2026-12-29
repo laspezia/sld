@@ -7,9 +7,9 @@
 //----------------------------------------------------------------------------------------------------------------------
 namespace CryptoNote {
 	
-	const Crypto::Hash NULL_HASH = Crypto::Hash{};
-	const Crypto::PublicKey NULL_PUBLIC_KEY = Crypto::PublicKey{};
-	const Crypto::SecretKey NULL_SECRET_KEY = Crypto::SecretKey{};
+	inline constexpr Crypto::Hash NULL_HASH = Crypto::Hash{};
+	inline constexpr Crypto::PublicKey NULL_PUBLIC_KEY = Crypto::PublicKey{};
+	inline constexpr Crypto::SecretKey NULL_SECRET_KEY = Crypto::SecretKey{};
 
 	KeyPair generateKeyPair();
 
