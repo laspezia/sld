@@ -49,6 +49,8 @@ public:
   void pushBlock(const Crypto::Hash& hash, uint64_t timestamp, uint32_t transactions, std::string_view data);
   void popBlock(uint64_t timestamp);
   std::string blockData(uint32_t height) const;
+  // So many blocks in a row. They lie in the file one after another, and one long reading is much quicker than many short ones.
+  std::vector<std::string> blocksData(uint32_t first, uint32_t count) const;
 
   Crypto::Hash blockHash(uint32_t height) const;
   std::vector<Crypto::Hash> blockHashes(uint32_t height, uint32_t maxCount) const;

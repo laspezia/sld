@@ -92,6 +92,7 @@ bool Blockchain::getBlocks(uint32_t start, uint32_t count, std::list<Block>& blo
     return false;
   }
   const uint64_t end = std::min<uint64_t>(m_blocks.size(), uint64_t(start) + count);
+  m_blocks.load(start, end - start);
   for (uint64_t height = start; height < end; ++height) {
     const BlockEntry& entry = m_blocks[height];
     blocks.push_back(entry.bl);
@@ -108,10 +109,28 @@ bool Blockchain::getBlocks(uint32_t start, uint32_t count, std::list<Block>& blo
     return false;
   }
   const uint64_t end = std::min<uint64_t>(m_blocks.size(), uint64_t(start) + count);
+  m_blocks.load(start, end - start);
   for (uint64_t height = start; height < end; ++height) {
     blocks.push_back(m_blocks[height].bl);
   }
   return true;
+}
+
+void Blockchain::visitBlocks(uint32_t start, uint32_t count, const BlockVisitor& visitor) {
+  const Lock lock(m_blockchain_lock);
+  const std::vector<Crypto::Hash> hashes = m_store->blockHashes(start, count);
+  m_blocks.load(start, hashes.size());
+  std::vector<const Transaction*> transactions;
+  for (size_t i = 0; i < hashes.size(); ++i) {
+    const BlockEntry& entry = m_blocks[start + i];
+    transactions.clear();
+    for (size_t j = 1; j < entry.transactions.size(); ++j) {
+      transactions.push_back(&entry.transactions[j].tx);
+    }
+    if (!visitor(hashes[i], entry.bl, transactions, entry.block_cumulative_size)) {
+      return;
+    }
+  }
 }
 
 uint64_t Blockchain::getBlockTimestamp(uint32_t height) {
@@ -418,6 +437,12 @@ std::vector<Crypto::Hash> Blockchain::findBlockchainSupplement(const std::vector
 bool Blockchain::handleGetObjects(NOTIFY_REQUEST_GET_OBJECTS::request& arg, NOTIFY_RESPONSE_GET_OBJECTS::request& rsp) {
   const Lock lock(m_blockchain_lock);
   rsp.current_blockchain_height = getCurrentBlockchainHeight();
+  // A node that catches up asks for blocks in a row
+  const auto first = arg.blocks.empty() ? std::nullopt : m_store->blockHeight(arg.blocks.front());
+  const auto last = arg.blocks.empty() ? std::nullopt : m_store->blockHeight(arg.blocks.back());
+  if (first && last && *last >= *first && *last - *first < arg.blocks.size()) {
+    m_blocks.load(*first, *last - *first + 1);
+  }
   for (const Crypto::Hash& id : arg.blocks) {
     const auto height = m_store->blockHeight(id);
     if (!height) {

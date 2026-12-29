@@ -1,10 +1,12 @@
 // The blocks of the chain as if they all were in memory. The last used ones really are.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <list>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "ChainStore.h"
 #include "Common/MemoryInputStream.h"
@@ -17,7 +19,7 @@ namespace CryptoNote {
 template <typename Entry>
 class StoredBlocks {
 public:
-  static constexpr size_t KEPT = 1024;
+  static constexpr size_t KEPT = 2048;
 
   void attach(ChainStore& store) {
     m_store = &store;
@@ -36,6 +38,28 @@ public:
       return place->second->second;
     }
     return keep(static_cast<uint32_t>(height), parse(m_store->blockData(static_cast<uint32_t>(height))));
+  }
+
+  // These blocks in a row are going to be asked for one after another
+  void load(uint64_t first, uint64_t count) {
+    count = std::min<uint64_t>({count, KEPT / 2, size() - std::min(first, size())});
+    while (count != 0 && m_places.count(static_cast<uint32_t>(first)) != 0) {
+      ++first;
+      --count;
+    }
+    while (count != 0 && m_places.count(static_cast<uint32_t>(first + count - 1)) != 0) {
+      --count;
+    }
+    if (count < 2) {
+      return;
+    }
+    const std::vector<std::string> data = m_store->blocksData(static_cast<uint32_t>(first), static_cast<uint32_t>(count));
+    for (uint64_t i = 0; i < count; ++i) {
+      const uint32_t height = static_cast<uint32_t>(first + i);
+      if (m_places.count(height) == 0) {
+        keep(height, parse(data[i]));
+      }
+    }
   }
 
   const Entry& back() { return (*this)[size() - 1]; }

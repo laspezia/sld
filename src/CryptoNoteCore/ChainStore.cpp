@@ -228,6 +228,37 @@ std::string ChainStore::blockData(uint32_t height) const {
   return m_blocks.read(record.offset, record.bytes);
 }
 
+std::vector<std::string> ChainStore::blocksData(uint32_t first, uint32_t count) const {
+  std::vector<BlockRecord> records;
+  records.reserve(count);
+  uint64_t begin = UINT64_MAX;
+  uint64_t end = 0;
+  uint64_t bytes = 0;
+  if (count != 0) {
+    m_index.visit(key(BLOCKS, first), key(static_cast<char>(BLOCKS + 1)), [&](std::string_view, std::string_view value) {
+      const BlockRecord record = BlockRecord::read(value);
+      records.push_back(record);
+      begin = std::min(begin, record.offset);
+      end = std::max(end, record.offset + record.bytes);
+      bytes += record.bytes;
+      return records.size() < count;
+    });
+  }
+  if (records.size() != count) {
+    throw std::out_of_range("There are no blocks after " + std::to_string(first + records.size()) + " in the chain");
+  }
+
+  std::vector<std::string> data;
+  data.reserve(count);
+  // Blocks that have been taken off may lie between them, a new block may have taken the place of an old one
+  const bool isTogether = count > 1 && end - begin <= bytes + bytes / 4 && end - begin <= 64 * 1024 * 1024;
+  const std::string whole = isTogether ? m_blocks.read(begin, static_cast<size_t>(end - begin)) : std::string();
+  for (const BlockRecord& record : records) {
+    data.push_back(isTogether ? whole.substr(static_cast<size_t>(record.offset - begin), record.bytes) : m_blocks.read(record.offset, record.bytes));
+  }
+  return data;
+}
+
 Crypto::Hash ChainStore::blockHash(uint32_t height) const { return blockRecord(height).hash; }
 
 std::vector<Crypto::Hash> ChainStore::blockHashes(uint32_t height, uint32_t maxCount) const {

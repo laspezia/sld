@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -93,6 +94,9 @@ public:
   bool getBlockHeight(const Crypto::Hash& id, uint32_t& height) const;
   bool getBlocks(uint32_t start, uint32_t count, std::list<Block>& blocks, std::list<Transaction>& txs);
   bool getBlocks(uint32_t start, uint32_t count, std::list<Block>& blocks);
+  // The blocks from this height on with their transactions, until it says "enough"
+  using BlockVisitor = std::function<bool(const Crypto::Hash& hash, const Block& block, const std::vector<const Transaction*>& transactions, uint64_t bytes)>;
+  void visitBlocks(uint32_t start, uint32_t count, const BlockVisitor& visitor);
   uint64_t getBlockTimestamp(uint32_t height);
   bool getBlockSize(const Crypto::Hash& hash, size_t& size);
   bool getBackwardBlocksSize(size_t fromHeight, std::vector<size_t>& sizes, size_t count);

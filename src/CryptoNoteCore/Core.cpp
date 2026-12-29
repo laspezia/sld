@@ -838,6 +838,14 @@ void core::poolUpdated() {
 }
 // --------------------------------
 
+// What a wallet gets for one question: with small portions it waits more than it works
+static constexpr uint64_t WALLET_BLOCKS = 1000;
+static constexpr uint64_t WALLET_BYTES = 8 * 1024 * 1024;
+
+static uint32_t walletPortion(size_t alreadyThere) {
+  return static_cast<uint32_t>(std::min<uint64_t>(BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT - std::min(BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT, alreadyThere), WALLET_BLOCKS));
+}
+
 bool core::queryBlocks(const std::vector<Crypto::Hash>& knownBlockIds, uint64_t timestamp,
   uint32_t& resStartHeight, uint32_t& resCurrentHeight, uint32_t& resFullOffset, std::vector<BlockFullInfo>& entries) {
 
@@ -863,37 +871,19 @@ bool core::queryBlocks(const std::vector<Crypto::Hash>& knownBlockIds, uint64_t 
   resCurrentHeight = currentHeight;
   resStartHeight = startOffset;
 
-  uint32_t blocksLeft = static_cast<uint32_t>(std::min(BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT - entries.size(), size_t(BLOCKS_SYNCHRONIZING_DEFAULT_COUNT)));
-
-  if (blocksLeft == 0) {
-    return true;
-  }
-
-  std::list<Block> blocks;
-  lbs->getBlocks(startFullOffset, blocksLeft, blocks);
-
-  for (auto& b : blocks) {
-    BlockFullInfo item;
-
-    item.block_id = get_block_hash(b);
-
-    if (b.timestamp >= timestamp) {
-      // query transactions
-      std::list<Transaction> txs;
-      std::list<Crypto::Hash> missedTxs;
-      lbs->getTransactions(b.transactionHashes, txs, missedTxs);
-
-      // fill data
-      block_complete_entry& completeEntry = item;
-      completeEntry.block = asString(toBinaryArray(b));
-      for (auto& tx : txs) {
-        completeEntry.txs.push_back(asString(toBinaryArray(tx)));
+  uint64_t bytes = 0;
+  lbs->visitBlocks(startFullOffset, walletPortion(entries.size()), [&](const Crypto::Hash& hash, const Block& block, const std::vector<const Transaction*>& txs, uint64_t size) {
+    BlockFullInfo& item = entries.emplace_back();
+    item.block_id = hash;
+    if (block.timestamp >= timestamp) {
+      item.block = asString(toBinaryArray(block));
+      for (const Transaction* tx : txs) {
+        item.txs.push_back(asString(toBinaryArray(*tx)));
       }
+      bytes += size;
     }
-
-    entries.push_back(std::move(item));
-  }
-
+    return bytes < WALLET_BYTES;
+  });
   return true;
 }
 // --------------------------------
@@ -913,7 +903,8 @@ bool core::findStartAndFullOffsets(const std::vector<Crypto::Hash>& knownBlockId
 
   startOffset = lbs->findBlockchainSupplement(knownBlockIds);
   if (!lbs->getLowerBound(timestamp, startOffset, startFullOffset)) {
-    startFullOffset = startOffset;
+    // A new wallet needs only the ids of what was before it
+    startFullOffset = std::max(startOffset, lbs->getCurrentBlockchainHeight() - 1);
   }
 
   return true;
@@ -954,40 +945,22 @@ bool core::queryBlocksLite(const std::vector<Crypto::Hash>& knownBlockIds, uint6
     entries.back().blockId = id;
   }
 
-  uint32_t blocksLeft = static_cast<uint32_t>(std::min(BLOCKS_IDS_SYNCHRONIZING_DEFAULT_COUNT - entries.size(), size_t(BLOCKS_SYNCHRONIZING_DEFAULT_COUNT)));
-
-  if (blocksLeft == 0) {
-    return true;
-  }
-
-  std::list<Block> blocks;
-  lbs->getBlocks(resFullOffset, blocksLeft, blocks);
-
-  for (auto& b : blocks) {
-    BlockShortInfo item;
-
-    item.blockId = get_block_hash(b);
-
-    if (b.timestamp >= timestamp) {
-      std::list<Transaction> txs;
-      std::list<Crypto::Hash> missedTxs;
-      lbs->getTransactions(b.transactionHashes, txs, missedTxs);
-
-      item.block = asString(toBinaryArray(b));
-
-      for (const auto& tx: txs) {
-        TransactionPrefixInfo info;
-        info.txPrefix = tx;
-        info.txHash = getObjectHash(tx);
-
-        item.txPrefixes.push_back(std::move(info));
+  uint64_t bytes = 0;
+  lbs->visitBlocks(resFullOffset, walletPortion(entries.size()), [&](const Crypto::Hash& hash, const Block& block, const std::vector<const Transaction*>& txs, uint64_t size) {
+    BlockShortInfo& item = entries.emplace_back();
+    item.blockId = hash;
+    if (block.timestamp >= timestamp) {
+      item.block = asString(toBinaryArray(block));
+      for (size_t i = 0; i < txs.size(); ++i) {
+        TransactionPrefixInfo& info = item.txPrefixes.emplace_back();
+        info.txPrefix = *txs[i];
+        info.txHash = block.transactionHashes[i];
       }
+      bytes += size;
     }
-
-    entries.push_back(std::move(item));
-  }
-
-	return true;
+    return bytes < WALLET_BYTES;
+  });
+  return true;
 }
 // --------------------------------
 

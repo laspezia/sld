@@ -74,7 +74,7 @@ Operation& operation() {
 
 BlockFile::BlockFile(const std::filesystem::path& path) :
   m_file(::CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
-    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS, nullptr)) {
+    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr)) {
   if (m_file == INVALID_HANDLE_VALUE) {
     fail("cannot open");
   }
