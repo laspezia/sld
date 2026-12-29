@@ -295,7 +295,7 @@ bool DaemonCommandsHandler::print_stat(const std::vector<std::string>& args) {
   uint64_t amountOfActiveCoins = totalCoinsInNetwork;// - totalCoinsOnDeposits;
   const auto& currency = m_core.currency();
 //$$$$
-  uint64_t hr = m_core.difficultyAtHeight(height) / CryptoNote::parameters::DIFFICULTY_TARGET;
+  uint64_t hr = m_core.difficultyAtHeight(height) / currency.difficultyTargetAt(height);
   float khr = static_cast<float>(hr)/static_cast<float>(1000);
   
   std::cout 

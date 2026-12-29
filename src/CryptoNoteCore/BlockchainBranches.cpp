@@ -33,7 +33,8 @@ bool Blockchain::addAlternativeBlock(const Block& block, const Crypto::Hash& has
   if (declaredHeight == 0) {
     return refuse("wrong miner transaction");
   }
-  if (!m_checkpoints.is_alternative_block_allowed(getCurrentBlockchainHeight(), declaredHeight)) {
+  if (!m_checkpoints.is_alternative_block_allowed(getCurrentBlockchainHeight(), declaredHeight,
+      m_currency.minedMoneyUnlockWindowAt(getCurrentBlockchainHeight()))) {
     bvc.m_another_branch = true;
     return refuse("too late, it is at height " + std::to_string(declaredHeight) + " and we have " + std::to_string(getCurrentBlockchainHeight()) + " blocks");
   }
@@ -158,7 +159,7 @@ bool Blockchain::switchToBranch(const Branch& branch, bool forgetOldBlocks, bloc
   const uint32_t splitHeight = branch.front().entry->height;
 
   // The former rule: a branch without some of our payments is refused, however much work is behind it.
-  if (!m_currency.mostWorkAt(branch.back().entry->height)) {
+  if (!m_currency.forkedAt(branch.back().entry->height)) {
     std::unordered_set<Crypto::Hash> theirs;
     for (const BranchBlock& block : branch) {
       theirs.insert(block.entry->bl.transactionHashes.begin(), block.entry->bl.transactionHashes.end());

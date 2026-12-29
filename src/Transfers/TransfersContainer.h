@@ -256,6 +256,7 @@ private:
   void deleteTransactionTransfers(const Crypto::Hash& transactionHash);
   bool isSpendTimeUnlocked(const TransactionOutputInformationEx& info) const;
   bool isIncluded(const TransactionOutputInformationEx& info, uint32_t flags) const;
+  uint32_t spendableAge(uint32_t blockHeight) const;
   static bool isIncluded(const TransactionOutputInformationEx& output, uint32_t state, uint32_t flags);
   void updateTransfersVisibility(const Crypto::KeyImage& keyImage);
   void addUnlockJob(const TransactionOutputInformationEx& output);

@@ -27,7 +27,8 @@ public:
   bool is_in_checkpoint_zone(uint32_t height) const;
   bool check_block(uint32_t height, const Crypto::Hash& hash) const;
   bool check_block(uint32_t height, const Crypto::Hash& hash, bool& isCheckpoint) const;
-  bool is_alternative_block_allowed(uint32_t blockCount, uint32_t height) const;
+  // deepest - how many last blocks may be replaced
+  bool is_alternative_block_allowed(uint32_t blockCount, uint32_t height, uint32_t deepest) const;
 
 private:
   std::map<uint32_t, Crypto::Hash> m_points;

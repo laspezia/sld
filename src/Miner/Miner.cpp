@@ -90,7 +90,8 @@ void Miner::runWorkers(BlockMiningParameters blockMiningParameters, size_t threa
 
 	uint32_t height = std::get<BaseInput>(blockMiningParameters.blockTemplate.baseTransaction.inputs.front()).blockIndex;
 
-	uint64_t hr = blockMiningParameters.difficulty / CryptoNote::parameters::DIFFICULTY_TARGET;
+	const bool isForked = blockMiningParameters.blockTemplate.majorVersion >= BLOCK_MAJOR_VERSION_5;
+	uint64_t hr = blockMiningParameters.difficulty / (isForked ? parameters::DIFFICULTY_TARGET_FORK : parameters::DIFFICULTY_TARGET);
 	float khr = static_cast<float>(hr)/static_cast<float>(1000);
 	
 	std::cout 

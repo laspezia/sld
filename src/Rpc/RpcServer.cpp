@@ -344,12 +344,13 @@ bool RpcServer::on_get_blockchain_settings(const COMMAND_RPC_GET_BLOCKCHAIN_SETT
   res.base_coin.name = CRYPTONOTE_APP;
   res.base_coin.git = GITHUB_URL;
 
-  res.core.DIFFICULTY_TARGET = m_core.getCurrency().difficultyTarget();
+  const uint32_t next = m_core.get_current_blockchain_height();
+  res.core.DIFFICULTY_TARGET = m_core.getCurrency().difficultyTargetAt(next);
   res.core.CRYPTONOTE_DISPLAY_DECIMAL_POINT = m_core.getCurrency().numberOfDecimalPlaces();
   res.core.MONEY_SUPPLY = std::to_string(m_core.getCurrency().moneySupply());
   res.core.DEFAULT_DUST_THRESHOLD = m_core.getCurrency().defaultDustThreshold();
   res.core.MINIMUM_FEE = m_core.getCurrency().minimumFee();
-  res.core.CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW = m_core.getCurrency().minedMoneyUnlockWindow();
+  res.core.CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW = m_core.getCurrency().minedMoneyUnlockWindowAt(next);
 //  res.core.CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE = m_core.getCurrency().blockGrantedFullRewardZone();
   res.core.CRYPTONOTE_PUBLIC_ADDRESS_BASE58_PREFIX = m_core.getCurrency().publicAddressBase58Prefix();
   res.core.MAX_BLOCK_SIZE_INITIAL = m_core.getCurrency().maxBlockSizeInitial();

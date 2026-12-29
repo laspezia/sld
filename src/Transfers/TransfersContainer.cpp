@@ -5,6 +5,7 @@
 
 #include "Common/HashCombine.h"
 #include "TransfersContainer.h"
+#include "ITransfersSynchronizer.h"
 #include "IWalletLegacy.h"
 #include "Common/StdInputStream.h"
 #include "Common/StdOutputStream.h"
@@ -824,7 +825,7 @@ bool TransfersContainer::getTransfer(const Crypto::Hash& transactionHash, uint32
   if (availableIt != availableIndex.end()) {
     transfer = *availableIt;
 
-    if (!isSpendTimeUnlocked(*availableIt) || m_currentHeight < availableIt->blockHeight + m_transactionSpendableAge) {
+    if (!isSpendTimeUnlocked(*availableIt) || m_currentHeight < availableIt->blockHeight + spendableAge(availableIt->blockHeight)) {
       transferState = TransferState::TransferLocked;
     } else {
       transferState = TransferState::TransferAvailable;
@@ -912,12 +913,12 @@ void TransfersContainer::rebuildTransfersUnlockJobs(TransfersUnlockMultiIndex& t
     const SpentTransfersMultiIndex& spentTransfers) {
 
   for (auto it = availableTransfers.begin(); it != availableTransfers.end(); ++it) {
-    TransferUnlockJob job = makeTransferUnlockJob(*it, static_cast<uint32_t>(m_transactionSpendableAge));
+    TransferUnlockJob job = makeTransferUnlockJob(*it, spendableAge(it->blockHeight));
     transfersUnlockJobs.emplace(std::move(job));
   }
 
   for (auto it = spentTransfers.begin(); it != spentTransfers.end(); ++it) {
-    TransferUnlockJob job = makeTransferUnlockJob(*it, static_cast<uint32_t>(m_transactionSpendableAge));
+    TransferUnlockJob job = makeTransferUnlockJob(*it, spendableAge(it->blockHeight));
     transfersUnlockJobs.emplace(std::move(job));
   }
 }
@@ -940,11 +941,15 @@ bool TransfersContainer::isSpendTimeUnlocked(const TransactionOutputInformationE
   return isOuputUnlocked;
 }
 
+uint32_t TransfersContainer::spendableAge(uint32_t blockHeight) const {
+  return m_transactionSpendableAge == SPENDABLE_AS_MINED ? m_currency.minedMoneyUnlockWindowAt(blockHeight) : static_cast<uint32_t>(m_transactionSpendableAge);
+}
+
 bool TransfersContainer::isIncluded(const TransactionOutputInformationEx& info, uint32_t flags) const {
   uint32_t state;
   if (info.blockHeight == WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT || !isSpendTimeUnlocked(info)) {
     state = IncludeStateLocked;
-  } else if (m_currentHeight < info.blockHeight + m_transactionSpendableAge) {
+  } else if (m_currentHeight < info.blockHeight + spendableAge(info.blockHeight)) {
     state = IncludeStateSoftLocked;
   } else {
     state = IncludeStateUnlocked;
@@ -970,7 +975,7 @@ bool TransfersContainer::isIncluded(const TransactionOutputInformationEx& output
  *  \pre m_mutex is locked
  */
 void TransfersContainer::addUnlockJob(const TransactionOutputInformationEx& output) {
-  TransferUnlockJob job = makeTransferUnlockJob(output, static_cast<uint32_t>(m_transactionSpendableAge));
+  TransferUnlockJob job = makeTransferUnlockJob(output, spendableAge(output.blockHeight));
 
   auto r = m_transfersUnlockJobs.emplace(std::move(job));
   assert(r.second);

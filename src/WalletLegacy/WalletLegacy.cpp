@@ -230,7 +230,7 @@ void WalletLegacy::initAndLoad(std::istream& source, const std::string& password
 void WalletLegacy::initSync() {
   AccountSubscription sub;
   sub.keys = reinterpret_cast<const AccountKeys&>(m_account.getAccountKeys());
-  sub.transactionSpendableAge = parameters::CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW;
+  sub.transactionSpendableAge = SPENDABLE_AS_MINED;
   sub.syncStart.height = 0;
 //$$ - sync time start here ///////////////  
 //ttt

@@ -1,6 +1,7 @@
 # Soldo
 
-Soldo (SLD) is a coin of the CryptoNote family: ring signatures, one-time addresses, a block every 20 seconds.
+Soldo (SLD) is a coin of the CryptoNote family: ring signatures, one-time addresses, a block every 2 minutes (every 20 seconds before the
+fork, see `ReleaseNotes.txt`).
 The proof of work is a light variant of CryptoNight, any computer can mine.
 
 | Program | What it is |

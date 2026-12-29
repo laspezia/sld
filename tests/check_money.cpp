@@ -143,7 +143,7 @@ TEST("a payment taken off with its block waits in the pool and comes back") {
   CHECK(node.pool() == 0 && node.received(bob) == coin.amount - fee);
 }
 
-TEST("before the change a longer branch wins only if it has our payments") {
+TEST("before the fork a longer branch wins only if it has our payments") {
   Node first("first");
   Node second("second");
   const AccountKeys alice = newAccount();
@@ -183,9 +183,9 @@ TEST("before the change a longer branch wins only if it has our payments") {
   first.mine(bob.address);
 }
 
-TEST("after the change more work wins, whatever payments there are") {
-  Node first("work-first", true, parameters::ARGON2_HEIGHT_TESTNET, 0);
-  Node second("work-second", true, parameters::ARGON2_HEIGHT_TESTNET, 0);
+TEST("after the fork more work wins, whatever payments there are") {
+  Node first("work-first", true, RICH_HEIGHT);
+  Node second("work-second", true, RICH_HEIGHT);
   const AccountKeys alice = newAccount();
   const AccountKeys bob = newAccount();
   const AccountKeys carol = newAccount();
@@ -236,6 +236,41 @@ TEST("a branch that has parted long ago is refused without blame") {
   second.mine(address, UNLOCK + 5);
   const auto result = first.take(second.entry(4));
   CHECK(isRefused(result) && result.m_another_branch);
+}
+
+TEST("the fork brings its reward and its confirmations into the blocks") {
+  constexpr uint32_t FORK = RICH_HEIGHT + 2;
+  constexpr uint32_t WINDOW = static_cast<uint32_t>(parameters::MINED_MONEY_UNLOCK_WINDOW_FORK);
+  Node node("fork", true, FORK);
+  const AccountKeys alice = newAccount();
+  const AccountKeys miner = newAccount();
+  const uint64_t fee = node.currency.minimumFee();
+  enrich(node, alice);
+  node.mine(alice.address, FORK - node.height());
+  node.mine(miner.address);
+  const Transaction& mined = node.block(FORK).baseTransaction;
+  CHECK(node.block(FORK - 1).baseTransaction.unlockTime != FORK - 1 + WINDOW && mined.unlockTime == FORK + WINDOW);
+  const uint64_t reward = node.received(miner);
+  CHECK(reward >= parameters::COMMON_REWARD_FORK && reward % parameters::COMMON_REWARD_FORK == 0);
+
+  // It is spent as soon as its time comes and not before
+  const Coin coin = biggest(node.coins(miner, FORK, FORK + 1));
+  const Transaction tx = pay(miner, coin, alice.address, fee);
+  node.mine(alice.address, WINDOW - 2);
+  CHECK(node.send(tx).m_verification_failed);
+  node.mine(alice.address, 1);
+  CHECK(node.send(tx).m_added_to_pool);
+  node.mine(alice.address);
+  CHECK(node.pool() == 0);
+
+  // No branch goes deeper than the confirmations
+  Node other("fork2", true, FORK);
+  other.copy(node);
+  const uint32_t common = node.height();
+  node.mine(alice.address, WINDOW + 1);
+  other.mine(miner.address, WINDOW + 3);
+  const auto late = node.take(other.entry(common));
+  CHECK(isRefused(late) && late.m_another_branch);
 }
 
 TEST("the money is the same after a restart and for a node that starts from nothing") {

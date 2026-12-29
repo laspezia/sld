@@ -82,12 +82,12 @@ bool Checkpoints::check_block(uint32_t height, const Crypto::Hash& hash) const {
   return check_block(height, hash, ignored);
 }
 
-bool Checkpoints::is_alternative_block_allowed(uint32_t blockCount, uint32_t height) const {
+bool Checkpoints::is_alternative_block_allowed(uint32_t blockCount, uint32_t height, uint32_t deepest) const {
   if (height == 0) {
     return false;
   }
   // Addition, not subtraction: on a chain shorter than the window the difference wrapped around and refused every block.
-  if (uint64_t(height) + parameters::CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW < blockCount) {
+  if (uint64_t(height) + deepest < blockCount) {
     logger(ERROR, RED) << "Too late, dude, the train left " << blockCount - height << " blocks ago, rejected...";
     return false;
   }

@@ -28,9 +28,10 @@ namespace CryptoNote
 		const std::size_t   CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE     = 1048576; //size of block (bytes) after which reward for block calculated using block size
 		
 		const std::size_t   CRYPTONOTE_COINBASE_BLOB_RESERVED_SIZE        = 400; // 400 seems ok for Soldo
-		const std::size_t   CRYPTONOTE_DISPLAY_DECIMAL_POINT              = 8;
+		// Only how the money is shown and typed in: 1 SLD of the programs before this change is 100 SLD now. It was 8.
+		const std::size_t   CRYPTONOTE_DISPLAY_DECIMAL_POINT              = 6;
 
-		const uint64_t COIN                                          = UINT64_C(100000000);// COIN - number of smallest units in one coin
+		const uint64_t COIN                                          = UINT64_C(100000000);// Number of smallest units in one coin of old, before the change of the scale. The sums of old below are counted in it
 		const uint64_t MINIMUM_FEE                                   = UINT64_C(1);// Transactions with less than this fee wouldn’t be accepted by daemons
 		const uint64_t DEFAULT_DUST_THRESHOLD                        = UINT64_C(1000000);//The amount bellow this value will be considered as dust: ZZP=1, SLD=2
 
@@ -87,24 +88,38 @@ namespace CryptoNote
 		// after the whole chain has been checked and the nodes have been updated.
 		const uint32_t STRICT_RULES_HEIGHT                           = 0xFFFFFFFF;
 
-		// From this block on the proof of work is Argon2d, the version of a block is 5. Old nodes and miners stop there, so
-		// everybody has to be told in time. The height is preliminary, it falls on the end of May 2027: it must be settled before a
-		// build is given to anybody, or the nodes part. A test chain goes over by itself to try it.
-		const uint32_t ARGON2_HEIGHT                                 = 15000000;
-		const uint32_t ARGON2_HEIGHT_TESTNET                         = 100;
-		// In the tests of 2019 up to 512 KB the one with more cores got more, with 1024 KB a strong server had little over a plain
-		// machine: its threads did not fit into the caches any more. The caches have grown since then.
-		const uint32_t ARGON2_MEMORY_KB                              = 1024;
+		// THE FORK. All of this changes at one block, the version of the blocks from it on is 5. Old nodes and miners stop there, so everybody
+		// has to be told in time. The height is preliminary: it must be settled before a build is given to anybody, or the nodes part.
+		// A test chain goes over by itself to try it.
+		const uint32_t FORK_HEIGHT                                   = 15000000;
+		const uint32_t FORK_HEIGHT_TESTNET                           = 100;
+
+		// 1. The proof of work is Argon2d. The more memory, the less a strong server gains by its many cores: on 4 MB they already wait for the
+		// memory and not for each other.
+		const uint32_t ARGON2_MEMORY_KB                              = 4096;
 		// How many times more hashes a second the same machines give than before. The difficulty is multiplied by it at the change,
 		// or the blocks would pour or stop until it finds its new place.
-		const uint64_t ARGON2_SPEEDUP_NUMERATOR                      = 16;
+		const uint64_t ARGON2_SPEEDUP_NUMERATOR                      = 4;
 		const uint64_t ARGON2_SPEEDUP_DENOMINATOR                    = 1;
 
-		// Before it a branch without one of our payments is refused even if there is more work behind it. That defends from taking a payment
-		// back, but the nodes that have seen the payment and those that have not stay on different chains for ever. From this block on the
+		// 2. A block in two minutes and not in twenty seconds: 98 of 100 blocks were empty. The reward is as many times bigger, so the same number
+		// of coins comes out in a day, and wallets have fewer tiny coins to gather. It is multiplied by the lottery, as before.
+		const uint64_t DIFFICULTY_TARGET_FORK                        = 120;
+		const uint64_t COMMON_REWARD_FORK                            = UINT64_C(6000000);
+		// The difficulty follows every block: it goes to its new place by one part of so many, and a block that took longer than the limit counts as
+		// the limit. The average over thirty blocks gave thirty cheap blocks after a stop of the network, and twice as many blocks to half of the
+		// miners if they wrote an earlier time into them.
+		const uint32_t DIFFICULTY_PARTS_FORK                         = 20;
+		const uint64_t DIFFICULTY_LONGEST_BLOCK_FORK                 = 15 * DIFFICULTY_TARGET_FORK;
+		// The time is counted from the latest of so many blocks before the last one
+		const std::size_t   DIFFICULTY_TIME_WINDOW_FORK              = 60;
+
+		// 3. A mined coin can be spent, and a payment is considered final, after so many blocks. No branch may go deeper than that.
+		const std::size_t   MINED_MONEY_UNLOCK_WINDOW_FORK           = 12;
+
+		// 4. Before the fork a branch without one of our payments is refused even if there is more work behind it. That defends from taking a
+		// payment back, but the nodes that have seen the payment and those that have not stay on different chains for ever. From the fork on the
 		// branch with more work wins, as in other coins.
-		const uint32_t MOST_WORK_HEIGHT                              = ARGON2_HEIGHT;
-		const uint32_t MOST_WORK_HEIGHT_TESTNET                      = ARGON2_HEIGHT_TESTNET;
 
 		const uint64_t CRYPTONOTE_NUMBER_OF_PERIODS_TO_FORGET_TX_DELETED_FROM_POOL = 7;  // CRYPTONOTE_NUMBER_OF_PERIODS_TO_FORGET_TX_DELETED_FROM_POOL * CRYPTONOTE_MEMPOOL_TX_LIVETIME = time to forget tx
 

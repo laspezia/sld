@@ -15,7 +15,7 @@ using namespace check;
 
 namespace {
 
-constexpr uint32_t CHANGE = 8;
+constexpr uint32_t CHANGE = 8;  // the fork
 
 difficulty_type difficultyOf(Node& node, uint32_t height) {
   difficulty_type result = 0;
@@ -153,36 +153,132 @@ TEST("the work of one kind is not enough for a block of the other") {
 
 TEST("the live net goes over at the height that has been named") {
   const Currency live = CurrencyBuilder(check::log()).currency();
-  CHECK(!live.argon2At(parameters::ARGON2_HEIGHT - 1) && live.argon2At(parameters::ARGON2_HEIGHT));
+  CHECK(!live.forkedAt(parameters::FORK_HEIGHT - 1) && live.forkedAt(parameters::FORK_HEIGHT));
   // All that is known to be good stays before it
-  CHECK(parameters::ARGON2_HEIGHT > std::ranges::max(CHECKPOINTS, {}, &CheckpointData::height).height);
+  CHECK(parameters::FORK_HEIGHT > std::ranges::max(CHECKPOINTS, {}, &CheckpointData::height).height);
 }
 
-TEST("the difficulty goes on from its place in the new hashes") {
-  const Currency before = CurrencyBuilder(check::log()).testnet(true).argon2Height(0xFFFFFFFF).currency();
-  const auto converted = [](difficulty_type work) { return work * parameters::ARGON2_SPEEDUP_NUMERATOR / parameters::ARGON2_SPEEDUP_DENOMINATOR; };
-  // High enough for the present way to count, an even chain
-  const uint32_t change = 30000;
-  const Currency after = CurrencyBuilder(check::log()).testnet(true).argon2Height(change).currency();
-  const size_t window = before.difficultyBlocksCount();
-  constexpr difficulty_type OLD = 100000;
+namespace {
+
+// The chain as the difficulty sees it
+struct Chain {
+  explicit Chain(uint32_t fork, difficulty_type old) : currency(CurrencyBuilder(check::log()).testnet(true).forkHeight(fork).currency()), height(fork) {
+    for (uint32_t i = fork - static_cast<uint32_t>(currency.difficultyBlocksCount()); i < fork; ++i) {
+      times.push_back(1600000000 + uint64_t(i) * parameters::DIFFICULTY_TARGET);
+      work.push_back(uint64_t(i) * old);
+    }
+    now = times.back();
+  }
+
+  difficulty_type next() const { return currency.nextDifficulty(times, work, height); }
+  // stamp - what the block says, it really took so many seconds
+  void add(uint64_t seconds, int64_t stamp = 0) {
+    const difficulty_type difficulty = next();
+    now += seconds;
+    times.erase(times.begin());
+    times.push_back(static_cast<uint64_t>(static_cast<int64_t>(now) + stamp));
+    work.push_back(work.back() + difficulty);
+    work.erase(work.begin());
+    ++height;
+  }
+  // As long as the machines need for it
+  void addBy(uint64_t hashesPerSecond, int64_t stamp = 0) { add(next() / hashesPerSecond, stamp); }
+
+  Currency currency;
+  uint32_t height;
+  uint64_t now = 0;
   std::vector<uint64_t> times;
   std::vector<difficulty_type> work;
-  for (uint32_t height = change - static_cast<uint32_t>(window); height < change; ++height) {
-    times.push_back(1600000000 + uint64_t(height) * parameters::DIFFICULTY_TARGET);
-    work.push_back(uint64_t(height) * OLD);
+};
+
+bool isNear(difficulty_type value, difficulty_type expected, uint64_t percent) {
+  return value * 100 >= expected * (100 - percent) && value * 100 <= expected * (100 + percent);
+}
+
+constexpr uint32_t HIGH = 30000;  // the present way to count works above 24000
+constexpr uint64_t TARGET = parameters::DIFFICULTY_TARGET_FORK;
+
+}
+
+TEST("the difficulty goes on from its place in the new hashes and with the new interval") {
+  constexpr difficulty_type OLD = 100000;
+  const Chain chain(HIGH, OLD);
+  const Currency before = CurrencyBuilder(check::log()).testnet(true).forkHeight(0xFFFFFFFF).currency();
+  CHECK(chain.currency.nextDifficulty(chain.times, chain.work, HIGH - 1) == before.nextDifficulty(chain.times, chain.work, HIGH - 1));
+
+  // As many hashes a second as before, only they are lighter
+  const difficulty_type expected = OLD * parameters::ARGON2_SPEEDUP_NUMERATOR / parameters::ARGON2_SPEEDUP_DENOMINATOR * TARGET / parameters::DIFFICULTY_TARGET;
+  Chain even(HIGH, OLD);
+  for (int i = 0; i < 100; ++i) {
+    CHECK(isNear(even.next(), expected, 4));
+    even.addBy(expected / TARGET);
   }
-  const difficulty_type usual = before.nextDifficulty(times, work, change);
-  CHECK(after.nextDifficulty(times, work, change - 1) == before.nextDifficulty(times, work, change - 1));
-  for (uint32_t height = change; height < change + 2 * parameters::DIFFICULTY_ZAWY_WINDOW; ++height) {
-    const difficulty_type next = after.nextDifficulty(times, work, height);
-    CHECK(next > converted(usual) * 98 / 100 && next < converted(usual) * 102 / 100);
-    // It goes on evenly: as many times more hashes in the same time
-    times.erase(times.begin());
-    work.erase(work.begin());
-    times.push_back(times.back() + parameters::DIFFICULTY_TARGET);
-    work.push_back(work.back() + converted(OLD));
+  CHECK(isNear(even.next(), expected, 1));
+}
+
+TEST("the difficulty follows those who come and go") {
+  Chain chain(HIGH, 100000);
+  const uint64_t rate = chain.next() / TARGET;
+  // Nine of ten have left: in three hours the blocks come as they should
+  const uint64_t left = chain.now;
+  while (!isNear(chain.next(), rate / 10 * TARGET, 30)) {
+    chain.addBy(rate / 10);
   }
+  CHECK(chain.now - left < 3 * 3600);
+  for (int i = 0; i < 100; ++i) {
+    chain.addBy(rate / 10);
+  }
+  CHECK(isNear(chain.next(), rate / 10 * TARGET, 2));
+  // and have come back
+  const uint64_t came = chain.now;
+  while (!isNear(chain.next(), rate * TARGET, 30)) {
+    chain.addBy(rate);
+  }
+  CHECK(chain.now - came < 3600);
+}
+
+TEST("a stop of the network does not make cheap blocks") {
+  Chain chain(HIGH, 100000);
+  const uint64_t rate = chain.next() / TARGET;
+  chain.addBy(rate);
+  const difficulty_type usual = chain.next();
+  chain.add(10 * 3600);
+  CHECK(chain.next() < usual && chain.next() * 2 > usual);
+  for (int i = 0; i < 20; ++i) {
+    CHECK(chain.next() * 2 > usual);
+    chain.addBy(rate);
+  }
+  CHECK(isNear(chain.next(), usual, 20));
+}
+
+TEST("a wrong time in the blocks gives nothing") {
+  for (const int64_t stamp : {int64_t(-1500), int64_t(-300), int64_t(400)}) {
+    Chain chain(HIGH, 100000);
+    const uint64_t rate = chain.next() / TARGET;
+    const difficulty_type usual = chain.next();
+    const uint64_t begin = chain.now;
+    for (int i = 0; i < 400; ++i) {
+      chain.addBy(rate, i % 2 == 0 ? stamp : 0);
+    }
+    // No more blocks than without it
+    CHECK((chain.now - begin) * 100 > 400 * TARGET * 97);
+    CHECK(chain.next() * 100 > usual * 90);
+  }
+}
+
+TEST("the difficulty of a new chain grows from nothing, and never becomes nothing") {
+  Chain chain(HIGH, 1);
+  for (int i = 0; i < 300; ++i) {
+    chain.add(1);
+  }
+  CHECK(chain.next() > 100000);
+  for (int i = 0; i < 100; ++i) {
+    chain.add(100000);
+  }
+  CHECK(chain.next() == 1);
+  Chain huge(HIGH, UINT64_C(1) << 44);
+  huge.add(TARGET);
+  CHECK(isNear(huge.next(), (UINT64_C(1) << 44) * 24, 4));
 }
 
 int main() { return check::run(); }

@@ -30,7 +30,7 @@ constexpr uint32_t KEY_IMAGE_CHECK_HEIGHT = 385000;
 
 uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 #ifdef LEGACY_CODEBASE
-  if (m_currency.argon2At(height)) {
+  if (m_currency.forkedAt(height)) {
     return BLOCK_MAJOR_VERSION_5;
   }
   if (height > Z_FORK_BLOCK_3) {
@@ -140,8 +140,10 @@ bool Blockchain::checkMinerTransactionForm(const Block& block, uint32_t height) 
     return wrong("its height is " + std::to_string(input->blockIndex) + ", not " + std::to_string(height));
   }
 
-  uint64_t unlockTime = height + m_currency.minedMoneyUnlockWindow();
-  if (height < parameters::INITIAL_BLOCKS_TO_SKIP_Z) {
+  uint64_t unlockTime = height + m_currency.minedMoneyUnlockWindowAt(height);
+  if (m_currency.forkedAt(height)) {
+    // the first blocks of a test chain are not special any more
+  } else if (height < parameters::INITIAL_BLOCKS_TO_SKIP_Z) {
     unlockTime = height + 1;
   } else if (height < parameters::INITIAL_BLOCKS_TO_SKIP_Z + parameters::RUSH_BLOCKS_Z) {
     unlockTime = height + parameters::RUSH_REWARD_LOCK_Z;

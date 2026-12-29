@@ -42,7 +42,7 @@ struct SpentImage {
 };
 
 uint8_t expectedVersion(uint32_t height) {
-  if (height >= parameters::ARGON2_HEIGHT) return BLOCK_MAJOR_VERSION_5;
+  if (height >= parameters::FORK_HEIGHT) return BLOCK_MAJOR_VERSION_5;
   if (height > Z_FORK_BLOCK_3) return BLOCK_MAJOR_VERSION_4;
   if (height > Z_FORK_BLOCK_2) return BLOCK_MAJOR_VERSION_3;
   if (height > Z_FORK_BLOCK_1) return BLOCK_MAJOR_VERSION_2;
@@ -50,6 +50,9 @@ uint8_t expectedVersion(uint32_t height) {
 }
 
 uint64_t expectedUnlock(const Currency& currency, uint32_t height) {
+  if (currency.forkedAt(height)) {
+    return height + parameters::MINED_MONEY_UNLOCK_WINDOW_FORK;
+  }
   if (height < parameters::INITIAL_BLOCKS_TO_SKIP_Z) {
     return height + 1;
   }

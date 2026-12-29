@@ -5,6 +5,7 @@
 #include "Common/StringTools.h"
 
 #include "Currency.h"
+#include <algorithm>
 #include <cctype>
 #include "../Common/Base58.h"
 #include "../Common/int-util.h"
@@ -127,6 +128,9 @@ bool Currency::generateGenesisBlock() {
 }
 ////////////////////////////////////////////////////////////////////////////
 uint64_t Currency::CalcLockDuration(uint32_t _height, const Crypto::Hash _last_block_hash) const {	
+	if (forkedAt(_height)) {
+		return _height + minedMoneyUnlockWindowAt(_height);
+	}
 #ifdef LEGACY_CODEBASE
 	//SPAGHETTI code...
 	//RUSH_BLOCKS_Z must be locked longer 
@@ -174,6 +178,7 @@ uint64_t Currency::CalcReward(uint64_t alreadyGeneratedCoins, uint32_t height, c
 	if (alreadyGeneratedCoins>parameters::MONEY_SUPPLY_MINEABLE_Z) {return 1;}//coins already mined, return ashe...	
 	
 	prize_factor = LotteryRewardFactor(Lottery(last_BlockHash));
+	if (forkedAt(height)) {return parameters::COMMON_REWARD_FORK*prize_factor;}
 
 #ifdef SOLDO_CODEBASE 
 	//for Soldo only reduce reward
@@ -801,7 +806,8 @@ difficulty_type Currency::nextDifficultyOld(
 difficulty_type Currency::nextDifficultyZawy(
 	std::vector<uint64_t> _timestamps,
 	std::vector<difficulty_type> _cumulativeDifficulties,
-	size_t _difficultyWindow) const {
+	size_t _difficultyWindow,
+	uint64_t _target) const {
 
 	size_t z_difficultyCut = 0;
 	
@@ -854,7 +860,7 @@ difficulty_type Currency::nextDifficultyZawy(
 
 	uint64_t low, high;
 	
-    low = mul128(totalWork, m_difficultyTarget, &high);
+    low = mul128(totalWork, _target, &high);
 //#5	
     if (high != 0 || std::numeric_limits<uint64_t>::max() - low < (timeSpan - 1)) {
 		return 0;
@@ -865,24 +871,39 @@ difficulty_type Currency::nextDifficultyZawy(
     return nextDiffZ;
 }
 // --------------------------------///
-// The blocks before the change of the proof of work were measured in other hashes. Their work is counted in the new ones, and the
-// difficulty goes on from the place where it was.
-void Currency::convertWork(std::vector<difficulty_type>& cumulativeDifficulties, uint64_t height) const {
-  const size_t count = cumulativeDifficulties.size();
-  if (!argon2At(height) || count == 0 || argon2At(height - count)) {
-    return;
+// From the fork on, see DIFFICULTY_PARTS_FORK
+difficulty_type Currency::nextDifficultyFork(const std::vector<uint64_t>& timestamps, const std::vector<difficulty_type>& cumulativeDifficulties,
+    uint64_t height) const {
+  const uint64_t target = parameters::DIFFICULTY_TARGET_FORK;
+  const size_t count = timestamps.size();
+  assert(count == cumulativeDifficulties.size());
+  if (count < 2) {
+    return 1;
   }
-  difficulty_type before = cumulativeDifficulties[0];
-  difficulty_type sum = 0;
-  for (size_t i = 0; i < count; ++i) {
-    difficulty_type work = cumulativeDifficulties[i] - before;
-    before = cumulativeDifficulties[i];
-    if (!argon2At(height - count + i)) {
-      work = work * parameters::ARGON2_SPEEDUP_NUMERATOR / parameters::ARGON2_SPEEDUP_DENOMINATOR;
-    }
-    sum += i == 0 ? 0 : std::max<difficulty_type>(1, work);
-    cumulativeDifficulties[i] = sum;
+
+  // The first block: the same machines, but the hashes are lighter and there is more time for them
+  if (!forkedAt(height - 1)) {
+    const difficulty_type before = nextDifficultyZawy(timestamps, cumulativeDifficulties, parameters::DIFFICULTY_ZAWY_WINDOW, target);
+    return std::max<difficulty_type>(1, before * parameters::ARGON2_SPEEDUP_NUMERATOR / parameters::ARGON2_SPEEDUP_DENOMINATOR);
   }
+
+  const difficulty_type last = cumulativeDifficulties[count - 1] - cumulativeDifficulties[count - 2];
+  const size_t window = std::min(count - 1, parameters::DIFFICULTY_TIME_WINDOW_FORK);
+  const uint64_t before = *std::max_element(timestamps.end() - 1 - window, timestamps.end() - 1);
+  // An earlier time than those before it is no time at all, the next honest block brings it all back
+  const uint64_t taken = std::min(timestamps.back() - std::min(before, timestamps.back()), parameters::DIFFICULTY_LONGEST_BLOCK_FORK);
+
+  constexpr uint32_t PARTS = parameters::DIFFICULTY_PARTS_FORK;
+  uint64_t high = 0;
+  const uint64_t low = mul128(last, PARTS * target, &high);
+  uint64_t nextHigh = 0;
+  uint64_t next = 0;
+  div128_32(high, low, static_cast<uint32_t>((PARTS - 1) * target + taken), &nextHigh, &next);
+  if (nextHigh != 0) {
+    return 0;  // it does not fit, the block is refused
+  }
+  // One part of a small number is nothing, a new chain would never get off the ground
+  return std::max<difficulty_type>(taken < target ? last + 1 : 1, next);
 }
 // --------------------------------///
 difficulty_type Currency::nextDifficulty(
@@ -891,7 +912,9 @@ difficulty_type Currency::nextDifficulty(
 	size_t height) const {
 //std::cout << std::endl;		
 //std::cout << grey << "HEIGHT = " << height << std::endl;
-	convertWork(cumulativeDifficulties, height);
+	if (forkedAt(height)) {
+		return nextDifficultyFork(timestamps, cumulativeDifficulties, height);
+	}
 	size_t ver = 1;
 
 	if (parameters::DIFFICULTY_FNC_VER < 2 && height < Z_FORK_BLOCK_4) {
@@ -911,7 +934,7 @@ difficulty_type Currency::nextDifficulty(
 			break;
 		}
 		case 2: {
-			return nextDifficultyZawy(timestamps, cumulativeDifficulties, parameters::DIFFICULTY_ZAWY_WINDOW);
+			return nextDifficultyZawy(timestamps, cumulativeDifficulties, parameters::DIFFICULTY_ZAWY_WINDOW, m_difficultyTarget);
 			break;
 		}
 	}

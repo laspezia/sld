@@ -1202,6 +1202,7 @@ bool simple_wallet::init(const Common::ProgramOptions::variables_map& vm)
 		std::cout 
 			<< "======================================================================\n"
 			<< "Use \"help\" command to see the list of available commands.\n"
+			<< "The scale has changed: 1 coin of old programs is shown as 100 now. It is the same money.\n"
 			<< "======================================================================" 
 			<< std::endl 
 			<< grey;
@@ -1462,16 +1463,10 @@ void simple_wallet::externalTransactionCreated(CryptoNote::TransactionId transac
 			logPrefix << get_tx_time_str(txInfo) << " @ " << txInfo.blockHeight;
 		}
 	
-	uint64_t factor = 1;
-	
-//////////
-#ifdef SOLDO_CODEBASE
-	factor = 100;
-#endif
-//////////	
+	const int64_t highlighted = 100 * static_cast<int64_t>(m_currency.coin());
 	if (!m_silent_mode) {
 		if (txInfo.totalAmount >= 0){//debit aka depozit
-			if (txInfo.totalAmount >= 10000000000/factor){ //highlight amounts not less than 1.00 in SLD and 100 otherwise
+			if (txInfo.totalAmount >= highlighted){
 				std::cout 
 					<< lime 
 					<< logPrefix.str() 
@@ -1553,10 +1548,7 @@ bool simple_wallet::show_balance(const std::vector<std::string>& args/* = std::v
 // --------------------------------
 bool simple_wallet::show_incoming_transfers(const std::vector<std::string>& args) 
 {
-	uint64_t factor = 1;
-#ifdef SOLDO_CODEBASE
-	factor = 100;
-#endif
+	const int64_t highlighted = 100 * static_cast<int64_t>(m_currency.coin());
 	bool hasTransfers = false;
 	std::cout << std::endl << yellow << "INCOMING TRANSFERS:" << std::endl << std::endl << grey; 
 	
@@ -1572,7 +1564,7 @@ bool simple_wallet::show_incoming_transfers(const std::vector<std::string>& args
 		if (txInfo.totalAmount < 0) continue;
 		hasTransfers = true;
 
-		if (txInfo.totalAmount >= 10000000000/factor){
+		if (txInfo.totalAmount >= highlighted){
 			std::cout << lime 
 				<< Common::podToHex(txInfo.hash) << " @ " 
 				<< get_tx_time_str(txInfo) << " = " 

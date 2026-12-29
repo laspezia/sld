@@ -80,9 +80,41 @@ TEST("a ring may not name the same output twice") {
   CHECK(hasDuplicateRingMembers(spending({7, 3, 0, 2})));
 }
 
-TEST("the rule of the most work starts at its height") {
+TEST("the fork changes everything at one height") {
   const Currency live = CurrencyBuilder(silent).currency();
-  CHECK(!live.mostWorkAt(parameters::MOST_WORK_HEIGHT - 1) && live.mostWorkAt(parameters::MOST_WORK_HEIGHT));
+  constexpr uint32_t FORK = parameters::FORK_HEIGHT;
+  CHECK(!live.forkedAt(FORK - 1) && live.forkedAt(FORK));
+  CHECK(live.difficultyTargetAt(FORK - 1) == 20 && live.difficultyTargetAt(FORK) == 120);
+  CHECK(live.minedMoneyUnlockWindowAt(FORK - 1) == 18 && live.minedMoneyUnlockWindowAt(FORK) == 12);
+
+  // As many coins in the same time, whatever the lottery gives
+  constexpr uint64_t COINS = UINT64_C(280000000000000);
+  bool isLucky = false;
+  for (uint32_t i = 0; i < 300; ++i) {
+    Crypto::Hash previous;
+    Crypto::cn_fast_hash(&i, sizeof i, previous);
+    uint64_t before = 0;
+    uint64_t after = 0;
+    int64_t emission = 0;
+    CHECK(live.getBlockReward(0, 1000, COINS, 0, FORK - 1, before, emission, previous));
+    CHECK(live.getBlockReward(0, 1000, COINS, 0, FORK, after, emission, previous));
+    CHECK(before >= 1000000 && after == before * 6);
+    isLucky |= before > 1000000;
+  }
+  CHECK(isLucky);
+}
+
+TEST("the money is shown in the new scale, a hundred for one of old") {
+  const Currency live = CurrencyBuilder(silent).currency();
+  CHECK(live.coin() == 1000000 && live.coin() * 100 == parameters::COIN);
+  CHECK(live.formatAmount(parameters::COIN) == "100.000000");
+  CHECK(live.formatAmount(UINT64_C(1)) == "0.000001");
+  CHECK(live.formatAmount(int64_t(-6000000)) == "-6.000000");
+  uint64_t amount = 0;
+  CHECK(live.parseAmount("100", amount) && amount == parameters::COIN);
+  CHECK(live.parseAmount("0.000001", amount) && amount == 1);
+  CHECK(live.parseAmount("6.00000000", amount) && amount == 6000000);
+  CHECK(!live.parseAmount("0.0000001", amount));
 }
 
 TEST("checkpoints are read from a file, a wrong one is refused") {
@@ -116,11 +148,12 @@ TEST("checkpoints are read from a file, a wrong one is refused") {
 
 TEST("the reorganisation window works on a young chain") {
   Checkpoints none(silent);
-  CHECK(none.is_alternative_block_allowed(5, 3));
-  CHECK(none.is_alternative_block_allowed(18, 1));
-  CHECK(!none.is_alternative_block_allowed(5, 0));
-  CHECK(none.is_alternative_block_allowed(1018, 1000));
-  CHECK(!none.is_alternative_block_allowed(1019, 1000));
+  CHECK(none.is_alternative_block_allowed(5, 3, 18));
+  CHECK(none.is_alternative_block_allowed(18, 1, 18));
+  CHECK(!none.is_alternative_block_allowed(5, 0, 18));
+  CHECK(none.is_alternative_block_allowed(1018, 1000, 18));
+  CHECK(!none.is_alternative_block_allowed(1019, 1000, 18));
+  CHECK(none.is_alternative_block_allowed(1012, 1000, 12) && !none.is_alternative_block_allowed(1013, 1000, 12));
 }
 
 int main() {

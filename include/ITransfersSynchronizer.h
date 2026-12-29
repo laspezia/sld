@@ -20,10 +20,13 @@ struct SynchronizationStart {
   uint64_t height;
 };
 
+// The money can be spent after as many blocks as a mined coin, it depends on the height
+constexpr size_t SPENDABLE_AS_MINED = static_cast<size_t>(-1);
+
 struct AccountSubscription {
   AccountKeys keys;
   SynchronizationStart syncStart;
-  size_t transactionSpendableAge;
+  size_t transactionSpendableAge;  // in blocks, or SPENDABLE_AS_MINED
 };
 
 class ITransfersSubscription;

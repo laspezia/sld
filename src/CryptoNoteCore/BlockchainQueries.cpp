@@ -336,7 +336,8 @@ bool Blockchain::getRandomOutsByAmount(const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_
 
     // The freshest are not given: a change of branches would spoil the transaction
     uint32_t count = m_store->outputCount(amount);
-    while (count > 0 && m_store->output(amount, count - 1)->transaction.block + m_currency.minedMoneyUnlockWindow() > m_store->blockCount()) {
+    const auto isFresh = [&](uint32_t block) { return block + m_currency.minedMoneyUnlockWindowAt(block) > m_store->blockCount(); };
+    while (count > 0 && isFresh(m_store->output(amount, count - 1)->transaction.block)) {
       --count;
     }
     if (count == 0) {

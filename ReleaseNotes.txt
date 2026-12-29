@@ -1,5 +1,16 @@
 Fluorine version:
  Build #782
+  - IMPORTANT, THE FORK: at block 15 000 000 (preliminary) the rules of the network change, programs of old stop there. Update before it:
+      proof of work - Argon2d with 4 MB of memory;
+      a block every 2 minutes, it was 20 seconds;
+      reward 6 SLD and the same lottery. It was 1 SLD in the new scale, as many coins come out in a day as before;
+      12 confirmations, it was 18 blocks;
+      the difficulty follows every block. A stop of the network does not leave cheap blocks after it, a wrong time in the blocks gives nothing;
+      the branch with more work wins even if it lacks some payment, the payment goes into the next blocks. Before, the nodes could stay on
+      different chains for ever;
+    a test chain goes over at block 100;
+  - IMPORTANT, THE SCALE: 1 SLD of old programs is shown as 100 SLD, there are 6 digits after the point and not 8. It is the same money, only
+    another way to write it. In the answers of the programs to other programs the sums are in the smallest units, they have not changed;
   - IMPORTANT: the storage is new. At the first start the index of the chain is made again, it takes about 20 minutes. The files
     cache.data, idx.data and chainidx.data are not needed any more, and an older daemon will not work with chain.data after that;
   - IMPORTANT: wallet files are read as before, but an older wallet will not open a file saved by the new one;
@@ -16,8 +27,6 @@ Fluorine version:
   - daemon: checkpoints up to block 14 350 000;
   - daemon: newer checkpoints can be put next to the program as checkpoints.txt, the command "checkpoints" makes the file. A node on a wrong
     branch returns to the last right checkpoint by itself;
-  - daemon: from block 15 000 000 (preliminary) the branch with more work wins even if it lacks some payment, they go into the next blocks.
-    Before, the nodes could stay on different chains for ever;
   - wallets: half a megabyte instead of 460;
   - wallets and miner: --daemon-address user:password@host:port;
   - payment service: listens on 127.0.0.1 unless told otherwise;
@@ -31,8 +40,6 @@ Fluorine version:
   - payment service: reset with a new key keeps the old container in a file nearby;
   - wallet: hundreds of thousands of payments are no burden any more;
   - wallet: the history takes amounts and fees of sent payments from the chain, small change that went to the miner used to be missed;
-  - daemon and miner: from block 15 000 000 (preliminary, about the end of May 2027) the proof of work is Argon2d. A test chain goes
-    over to it at block 100;
   - wallet: change too small to be a coin goes to the miner, now it is shown in the fee at once;
   - daemon: the program is smaller by a sixth, 1.8 MB;
   - daemon: --print-genesis-tx is gone, the first block of a new coin is made by a program of its own, sldg;
