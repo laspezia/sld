@@ -7,7 +7,6 @@ this archive contains several apps and batch files.
 sldd.exe - coin's daemon
 sldw.exe - classic wallet app
 sldp.exe - payments gate [wallet for exchanges] app
-sldwhd.exe - HD-wallet app
 sldm.exe - CPU solo miner app
 
 new-wallet.bat - batch file to generate new wallet

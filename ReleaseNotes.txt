@@ -5,6 +5,7 @@ Fluorine version:
     address was made or opened with build 782, call reset of the payment service once after that;
   - IMPORTANT, wallet: a paper wallet had the address of the wallet that is open and not its own. Do not send money to papers made before,
     make new ones;
+  - sldwhd is not in the archives any more, what is good in it moves into sldw;
   - IMPORTANT, sldwhd: a file of sldw is refused and left as it is. The program used to fall on it and might have spoilt the keys;
   - daemon: after start_mining with another address the first block still went to the former one;
   - wallet: a legacy key of a wrong length is refused;

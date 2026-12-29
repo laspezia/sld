@@ -12,11 +12,12 @@ work is a variant of CryptoNight. **Programs older than build 782 stop at that b
 | `sldd` | the node: keeps the chain, talks to other nodes, mines |
 | `slddsvc` | the same node as a Windows service |
 | `sldw` | the wallet in the console |
-| `sldwhd` | another wallet in the console, several addresses in one file |
 | `sldp` | the payment service with JSON-RPC, for shops and exchanges |
 | `sldm` | a separate miner |
 
-There is also `sldg` in the sources, it makes the first block of a new coin.
+There is also `sldg` in the sources, it makes the first block of a new coin. `sldwhd`, the second wallet, is in the sources too but
+not in the archives any more: what is good in it moves into `sldw`. To move a wallet there: `export_keys` in `sldwhd`, then
+`sldw --generate-new-wallet mywallet --restore-keys --spend-key <private spend key> --view-key <private view key>`.
 
 Releases: https://github.com/monselice/sld/releases
 
@@ -93,7 +94,7 @@ be open in the firewall and on the router; the node asks the router itself by UP
     sldw --wallet-file mywallet.wallet
 
 The wallet needs a running node; `--daemon-address host:port` names one on another computer. If that node asks for a password,
-put it there too: `--daemon-address name:password@host:port`. The same goes for `sldwhd`, `sldp` and `sldm`. Write down the seed of 24 words:
+put it there too: `--daemon-address name:password@host:port`. The same goes for `sldp` and `sldm`. Write down the seed of 24 words:
 it restores the wallet when the file is lost.
 
 1 SLD of the programs before build 782 is shown as 100 SLD now. It is the same money, but when you talk about a sum with somebody who has
