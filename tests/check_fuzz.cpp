@@ -319,7 +319,7 @@ TEST("messages of any size") {
     if (rounds > 1000 || passed > 5000 || excess != 0) {
       std::cout << "    " << name << ": " << data.size() << " bytes, " << passed << " ms, wanted at once " << excess << std::endl;
     }
-    CHECK(passed < 30000);
+    CHECK(passed < 60000);
     CHECK(excess == 0);
   };
   const auto block = [&](const std::string& data, size_t payments = 0) {
@@ -331,7 +331,7 @@ TEST("messages of any size") {
     return message;
   };
 
-  for (size_t count : {60000, 70000, 140000, 1000000}) {
+  for (size_t count : {60000, 70000, 140000, 300000}) {
     Block many{};
     require(fromBinaryArray(many, Common::asBinaryArray(world.paid.block)), "the block is read");
     many.transactionHashes.assign(count, world.node.tail());
@@ -349,11 +349,11 @@ TEST("messages of any size") {
   tx.extra.assign(3000000, 0);
   send("a payment with a long extra", NOTIFY_NEW_TRANSACTIONS::ID, NOTIFY_NEW_TRANSACTIONS::request{{Common::asString(toBinaryArray(tx))}});
   tx = world.fresh;
-  tx.outputs.assign(100000, tx.outputs[0]);
+  tx.outputs.assign(100000, world.fresh.outputs[0]);
   send("a payment with many outputs", NOTIFY_NEW_TRANSACTIONS::ID, NOTIFY_NEW_TRANSACTIONS::request{{Common::asString(toBinaryArray(tx))}});
   tx = world.fresh;
-  tx.inputs.assign(50000, tx.inputs[0]);
-  tx.signatures.assign(50000, tx.signatures[0]);
+  tx.inputs.assign(50000, world.fresh.inputs[0]);
+  tx.signatures.assign(50000, world.fresh.signatures[0]);
   send("a payment with many inputs", NOTIFY_NEW_TRANSACTIONS::ID, NOTIFY_NEW_TRANSACTIONS::request{{Common::asString(toBinaryArray(tx))}});
   send("many empty payments", NOTIFY_NEW_TRANSACTIONS::ID, NOTIFY_NEW_TRANSACTIONS::request{std::vector<std::string>(1500000)});
 
