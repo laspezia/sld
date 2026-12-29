@@ -231,15 +231,15 @@ struct HashedTraits {
   using Hash = std::conditional_t<std::is_void_v<HashOrVoid>, std::hash<KeyType>, HashOrVoid>;
 
   struct Raw {
-    size_t hash;
+    size_t number;
   };
   static size_t hashOf(const Place<Node>& place) { return Hash()(keyOf<T, Key>(place->value)); }
 
   struct Less {
     using is_transparent = void;
     bool operator()(const Place<Node>& a, const Place<Node>& b) const { return hashOf(a) < hashOf(b); }
-    bool operator()(const Place<Node>& a, const Raw& b) const { return hashOf(a) < b.hash; }
-    bool operator()(const Raw& a, const Place<Node>& b) const { return a.hash < hashOf(b); }
+    bool operator()(const Place<Node>& a, const Raw& b) const { return hashOf(a) < b.number; }
+    bool operator()(const Raw& a, const Place<Node>& b) const { return a.number < hashOf(b); }
   };
 
   static decltype(auto) key(const T& value) { return keyOf<T, Key>(value); }

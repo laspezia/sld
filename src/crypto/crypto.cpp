@@ -3,12 +3,12 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <alloca.h>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 #include <memory>
 #include <mutex>
 
@@ -405,7 +405,9 @@ static inline size_t rs_comm_size(size_t pubs_count) {
     ge_p3 image_unp;
     ge_dsmp image_pre;
     EllipticCurveScalar sum, k, h;
-    rs_comm *const buf = reinterpret_cast<rs_comm *>(alloca(rs_comm_size(pubs_count)));
+    // Not on the stack: the size of the ring is chosen by whoever sends the transaction
+    std::vector<unsigned char> bufMemory(rs_comm_size(pubs_count));
+    rs_comm *const buf = reinterpret_cast<rs_comm *>(bufMemory.data());
     assert(sec_index < pubs_count);
 #if !defined(NDEBUG)
     {
@@ -465,7 +467,9 @@ static inline size_t rs_comm_size(size_t pubs_count) {
     ge_p3 image_unp;
     ge_dsmp image_pre;
     EllipticCurveScalar sum, h;
-    rs_comm *const buf = reinterpret_cast<rs_comm *>(alloca(rs_comm_size(pubs_count)));
+    // Not on the stack: the size of the ring is chosen by whoever sends the transaction
+    std::vector<unsigned char> bufMemory(rs_comm_size(pubs_count));
+    rs_comm *const buf = reinterpret_cast<rs_comm *>(bufMemory.data());
 #if !defined(NDEBUG)
     for (i = 0; i < pubs_count; i++) {
       assert(check_key(*pubs[i]));

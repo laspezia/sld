@@ -560,15 +560,21 @@ bool core::handle_incoming_block_blob(const BinaryArray& block_blob, block_verif
 // --------------------------------
 void core::prepareBlocks(std::span<const block_complete_entry> entries) {
 
-	std::vector<Block> blocks;
+	std::vector<ParallelChecker::Work> blocks;
 	for (const block_complete_entry& entry : entries) {
-		Block block;
-		if (entry.block.size() > m_currency.maxBlockBlobSize() || !fromBinaryArray(block, asBinaryArray(entry.block))) {
+		ParallelChecker::Work work;
+		if (entry.block.size() > m_currency.maxBlockBlobSize() || !fromBinaryArray(work.block, asBinaryArray(entry.block))) {
 			break;
 		}
-		blocks.push_back(std::move(block));
+		for (const std::string& tx : entry.txs) {
+			if (tx.size() > m_currency.maxTxSize() || !fromBinaryArray(work.transactions.emplace_back(), asBinaryArray(tx))) {
+				work.transactions.clear();
+				break;
+			}
+		}
+		blocks.push_back(std::move(work));
 	}
-	m_blockchain.prepareBlocks(blocks);
+	m_blockchain.prepareBlocks(std::move(blocks));
 }
 // --------------------------------
 void core::handleBlockWithTransactions(const block_complete_entry& entry, block_verification_context& bvc, bool control_miner) {
@@ -766,7 +772,7 @@ uint64_t core::coinsEmittedAtHeight(uint64_t height) {
 // --------------------------------
 
 uint64_t core::difficultyAtHeight(uint64_t height) {
-	return m_blockchain.difficultyAtHeight(height);
+	return m_blockchain.blockDifficulty(height);
 }
 // --------------------------------
 
@@ -1007,20 +1013,12 @@ bool core::getBlockReward(size_t medianSize, size_t currentBlockSize, uint64_t a
 // --------------------------------
 
 bool core::scanOutputkeysForIndices(const KeyInput& txInToKey, std::list<std::pair<Crypto::Hash, size_t>>& outputReferences) {
-  struct outputs_visitor
-  {
-    std::list<std::pair<Crypto::Hash, size_t>>& m_resultsCollector;
-    outputs_visitor(std::list<std::pair<Crypto::Hash, size_t>>& resultsCollector):m_resultsCollector(resultsCollector){}
-    bool handle_output(const Transaction& tx, const TransactionOutput& out, size_t transactionOutputIndex)
-    {
-      m_resultsCollector.push_back(std::make_pair(getObjectHash(tx), transactionOutputIndex));
-      return true;
-    }
-  };
-    
-  outputs_visitor vi(outputReferences);
-    
-  return m_blockchain.scanOutputKeysForIndexes(txInToKey, vi);
+  std::vector<std::pair<Crypto::Hash, size_t>> outputs;
+  if (!m_blockchain.getInputOutputs(txInToKey, outputs)) {
+    return false;
+  }
+  outputReferences.insert(outputReferences.end(), outputs.begin(), outputs.end());
+  return true;
 }
 // --------------------------------
 

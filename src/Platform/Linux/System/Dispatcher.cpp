@@ -2,6 +2,7 @@
 // Copyright (c) 2014-2017 XDN-project developers
 
 #include "Dispatcher.h"
+#include "System/ContextStack.h"
 
 #include "ErrorMessage.h"
 
@@ -47,7 +48,6 @@ namespace System
 
         static_assert(Dispatcher::SIZEOF_PTHREAD_MUTEX_T == sizeof(pthread_mutex_t), "invalid pthread mutex size");
 
-        const size_t STACK_SIZE = 64 * 1024;
 
     }; // namespace
 
@@ -139,9 +139,9 @@ namespace System
         while (firstReusableContext != nullptr)
         {
             auto ucontext = static_cast<ucontext_t *>(firstReusableContext->ucontext);
-            auto stackPtr = static_cast<uint8_t *>(firstReusableContext->stackPtr);
+            void *stackPtr = firstReusableContext->stackPtr;
             firstReusableContext = firstReusableContext->next;
-            delete[] stackPtr;
+            ContextStack::release(stackPtr);
             delete ucontext;
         }
 
@@ -171,9 +171,9 @@ namespace System
         while (firstReusableContext != nullptr)
         {
             auto ucontext = static_cast<ucontext_t *>(firstReusableContext->ucontext);
-            auto stackPtr = static_cast<uint8_t *>(firstReusableContext->stackPtr);
+            void *stackPtr = firstReusableContext->stackPtr;
             firstReusableContext = firstReusableContext->next;
-            delete[] stackPtr;
+            ContextStack::release(stackPtr);
             delete ucontext;
         }
 
@@ -466,9 +466,9 @@ namespace System
                 throw std::runtime_error("Dispatcher::getReusableContext, getcontext failed, " + lastErrorMessage());
             }
 
-            auto stackPointer = new uint8_t[STACK_SIZE];
+            void *stackPointer = ContextStack::allocate();
             newlyCreatedContext->uc_stack.ss_sp = stackPointer;
-            newlyCreatedContext->uc_stack.ss_size = STACK_SIZE;
+            newlyCreatedContext->uc_stack.ss_size = ContextStack::SIZE;
 
             ContextMakingData makingContextData {this, newlyCreatedContext};
             makecontext(

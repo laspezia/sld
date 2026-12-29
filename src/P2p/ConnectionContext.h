@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ctime>
+#include <deque>
 #include <list>
 #include <ostream>
 #include <string>
@@ -37,12 +38,21 @@ struct CryptoNoteConnectionContext {
   // Included in the number of peers. Not everybody who comes gets there: a node of another network does not.
   bool m_is_counted = false;
 
+  // The blocks it has and we have not, then those we have already asked for: the answers come in the order of the questions.
   std::list<Crypto::Hash> m_needed_objects;
-  std::unordered_set<Crypto::Hash> m_requested_objects;
+  std::deque<std::unordered_set<Crypto::Hash>> m_requests;
+  uint32_t m_unwanted_answers = 0;  // to the questions we have lost interest in
   uint32_t m_remote_blockchain_height = 0;
   uint32_t m_last_response_height = 0;
   uint32_t m_common_height = 0;  // the last block we both have, as far as it is known
 
+  // Somebody else gives us the same blocks sooner
+  void stopSynchronizing() {
+    m_state = state_idle;
+    m_needed_objects.clear();
+    m_unwanted_answers += static_cast<uint32_t>(m_requests.size());
+    m_requests.clear();
+  }
   void shutdown() { m_state = state_shutdown; }
   void misbehaved() {
     m_state = state_shutdown;

@@ -192,15 +192,15 @@ namespace CryptoNote {
     if (keptByBlock) {
       maxUsedBlock.clear();
     } else {
-      if (!m_validator.checkTransactionInputs(tx, maxUsedBlock)) {
-        logger(INFO) << "tx used wrong inputs, rejected";
+      // The size goes first: checking signatures of a huge transaction takes a lot of time
+      if (!m_validator.checkTransactionSize(blobSize)) {
+        logger(INFO) << "tx too big, rejected";
         tvc.m_verification_failed = true;
         return false;
       }
 
-      bool sizeValid = m_validator.checkTransactionSize(blobSize);
-      if (!sizeValid) {
-        logger(INFO) << "tx too big, rejected";
+      if (!m_validator.checkTransactionInputs(tx, maxUsedBlock)) {
+        logger(INFO) << "tx used wrong inputs, rejected";
         tvc.m_verification_failed = true;
         return false;
       }

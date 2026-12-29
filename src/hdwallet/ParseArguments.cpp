@@ -4,6 +4,8 @@
 #include <hdwallet/ParseArguments.h>
 
 #include "CryptoNoteConfig.h"
+#include "Rpc/HttpClient.h"
+#include <algorithm>
 #include <iomanip>
 #include <iostream>
 #include "version.h"
@@ -110,40 +112,15 @@ Config parseArguments(int argc, char **argv)
         }
         else
         {
-            std::string urlString(url);
-
-            /* Get the index of the ":" */
-            size_t splitter = urlString.find_last_of(":");
-
-            /* Host is everything before ":" */
-            config.host = urlString.substr(0, splitter);
-
-            /* No ":" present, or user specifies http:// without port at end */
-            if (splitter == std::string::npos || config.host == "http"
-             || config.host == "https")
+            uint16_t port = static_cast<uint16_t>(config.port);
+            if (CryptoNote::parseNodeAddress(url, config.host, port))
             {
-                config.host = urlString;
+                config.port = port;
             }
             else
             {
-                /* Host is everything before ":" */
-                config.host = urlString.substr(0, splitter);
-
-                /* Port is everything after ":" */
-                std::string port = urlString.substr(splitter + 1,   
-                                                    std::string::npos);
-
-                try
-                {
-                    config.port = std::stoi(port);
-                }
-                catch (const std::invalid_argument &)
-                {
-                    std::cout 
-						<< "Failed to parse daemon port!" 
-						<< std::endl;
-                    config.exit = true;
-                }
+                std::cout << "Failed to parse the address of the daemon!" << std::endl;
+                config.exit = true;
             }
         }
     }
@@ -165,7 +142,7 @@ std::vector<CLICommand> getCLICommands()
         {"--version", "Display the version information and exit", "-v", true,
          false},
 
-        {"--remote-daemon <url>", "Connect to the remote daemon at <url>", "",
+        {"--remote-daemon <url>", "Connect to the remote daemon at <url>, [user:password@]host[:port]", "",
          false, true},
 
         {"--wallet-file <file>", "Open the wallet <file>", "", false, true},

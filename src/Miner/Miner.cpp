@@ -7,6 +7,7 @@
 
 #include <functional>
 #include <future>
+#include <iomanip>
 #include <numeric>
 #include <sstream>
 #include <thread>

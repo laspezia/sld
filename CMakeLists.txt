@@ -27,6 +27,9 @@ if(MSVC)
   add_compile_definitions(_CRT_SECURE_NO_WARNINGS _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN)
   # 4996, 4345: noise from the inherited code. utf-8: comments are not in the system code page.
   add_compile_options(/bigobj /MP /W3 /utf-8 /wd4996 /wd4345)
+  # The symbols lie next to the programs: without them a crash says nothing.
+  add_compile_options(/Z7)
+  add_link_options(/DEBUG /OPT:REF /OPT:ICF)
   # Deep recursion in the old wallet code needs more than the default 1 MB.
   add_link_options(/STACK:10485760)
 else()

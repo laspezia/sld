@@ -278,6 +278,10 @@ bool RpcServer::on_get_indexes(const COMMAND_RPC_GET_TX_GLOBAL_OUTPUTS_INDEXES::
 
 bool RpcServer::on_get_random_outs(const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::request& req, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::response& res) {
   res.status = "Failed";
+  // No wallet needs so much, and each output is looked for in the chain
+  if (req.amounts.size() > 5000 || req.outs_count > 1000) {
+    return true;
+  }
   if (!m_core.get_random_outs_for_amounts(req, res)) {
     return true;
   }

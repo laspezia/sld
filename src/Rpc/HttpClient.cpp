@@ -6,9 +6,11 @@
 #include "HttpClient.h"
 
 #include <HTTP/HttpParser.h>
+#include <System/Context.h>
 #include <System/IpAddress.h>
 #include <System/Resolver.h>
 #include <System/TcpConnector.h>
+#include <System/Timer.h>
 
 #include "Common/StringTools.h"
 
@@ -59,7 +61,26 @@ HttpClient::~HttpClient() {
   }
 }
 
-void HttpClient::request(const HttpRequest &req, HttpResponse &res) {
+void HttpClient::request(const HttpRequest& req, HttpResponse& res) {
+  // A node that has hung, or a connection that has died silently, used to keep the wallet waiting forever
+  bool isLate = false;
+  System::Context<> exchange(m_dispatcher, [&] { talk(req, res); });
+  System::Context<> watchdog(m_dispatcher, [&] {
+    System::Timer(m_dispatcher).sleep(m_timeout);
+    isLate = true;
+    exchange.interrupt();
+  });
+  try {
+    exchange.get();
+  } catch (const std::exception&) {
+    if (isLate) {
+      throw ConnectException("The node " + m_address + " does not answer");
+    }
+    throw;
+  }
+}
+
+void HttpClient::talk(const HttpRequest& req, HttpResponse& res) {
   if (!m_connected) {
     connect();
   }

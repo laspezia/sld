@@ -38,6 +38,9 @@ Commands in the console of the node:
 - `start_mining <address> <threads>`, `stop_mining`;
 - `exit`.
 
+A node that has been off for a long time has to check a lot of new blocks. It uses half of the processor for that,
+`check-threads` in `sldd.conf` changes it.
+
 ### If the node finds nobody
 
 Name a node you know in `sldd.conf`, a line for each:
@@ -54,7 +57,8 @@ be open in the firewall and on the router; the node asks the router itself by UP
     sldw --generate-new-wallet mywallet
     sldw --wallet-file mywallet.wallet
 
-The wallet needs a running node; `--daemon-address host:port` names one on another computer. Write down the seed of 25 words:
+The wallet needs a running node; `--daemon-address host:port` names one on another computer. If that node asks for a password,
+put it there too: `--daemon-address name:password@host:port`. The same goes for `sldwhd`, `sldp` and `sldm`. Write down the seed of 25 words:
 it restores the wallet when the file is lost.
 
 Wallet files made by versions before 782 are read, and become about 900 times smaller when saved. An older program will not
@@ -69,11 +73,18 @@ Windows, checked with Visual Studio 2026:
     cmake -S . -B build -A x64
     cmake --build build --config Release
 
-Linux, not checked for a long time:
+Linux:
 
     sudo apt install build-essential cmake
     cmake -S . -B build
     cmake --build build
+
+Linux programs can be made on Windows as well, with [Zig](https://ziglang.org) instead of a compiler and Ninja:
+
+    cmake -S . -B linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=cmake/zig-linux.cmake -DZIG=C:/zig/zig.exe
+    cmake --build linux
+
+They need glibc 2.28 or newer: Debian 10, Ubuntu 20.04 and everything later.
 
 Options: `-DSOLDO_WALLETS=OFF` builds the node only, `-DSOLDO_ARCH=native` makes programs for this processor only.
 

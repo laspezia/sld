@@ -30,6 +30,8 @@ const size_t MAX_REQUESTED_OBJECTS = 1000;
 const size_t MAX_POOL_HASHES = 100000;
 // Its pool may differ from ours, but not in everything it sends.
 const uint32_t MAX_WRONG_TRANSACTIONS = 100;
+// While one portion of blocks is being checked, the next ones are on their way. With a distant node the waiting takes most of the time.
+const size_t REQUESTS_AHEAD = 4;
 
 	template<class t_parametr>
 	bool post_notify(IP2pEndpoint& p2p, typename t_parametr::request& arg, const CryptoNoteConnectionContext& context) {
@@ -107,7 +109,7 @@ bool CryptoNoteProtocolHandler::start_sync(CryptoNoteConnectionContext& context)
 
   if (context.m_state == CryptoNoteConnectionContext::state_synchronizing) {
     assert(context.m_needed_objects.empty());
-    assert(context.m_requested_objects.empty());
+    assert(context.m_requests.empty());
 
     NOTIFY_REQUEST_CHAIN::request r = NOTIFY_REQUEST_CHAIN::request{};
     r.block_ids = m_core.buildSparseChain();
@@ -408,6 +410,18 @@ int CryptoNoteProtocolHandler::handle_request_get_objects(int command, NOTIFY_RE
 int CryptoNoteProtocolHandler::handle_response_get_objects(int command, NOTIFY_RESPONSE_GET_OBJECTS::request& arg, CryptoNoteConnectionContext& context) {
   logger(Logging::TRACE) << context << "NOTIFY_RESPONSE_GET_OBJECTS";
 
+  if (context.m_unwanted_answers != 0) {
+    --context.m_unwanted_answers;
+    return 1;
+  }
+  if (context.m_requests.empty()) {
+    logger(Logging::ERROR) << context << "sent blocks nobody has asked for, dropping connection";
+    context.misbehaved();
+    return 1;
+  }
+  std::unordered_set<Crypto::Hash> requested = std::move(context.m_requests.front());
+  context.m_requests.pop_front();
+
   if (context.m_last_response_height > arg.current_blockchain_height) {
     logger(Logging::ERROR) << context << "sent wrong NOTIFY_HAVE_OBJECTS: arg.m_current_blockchain_height=" << arg.current_blockchain_height
       << " < m_last_response_height=" << context.m_last_response_height << ", dropping connection";
@@ -432,17 +446,14 @@ int CryptoNoteProtocolHandler::handle_response_get_objects(int command, NOTIFY_R
     //to avoid concurrency in core between connections, suspend connections which delivered block later then first one
     if (count == 2) {
       if (m_core.have_block(get_block_hash(b))) {
-        context.m_state = CryptoNoteConnectionContext::state_idle;
-        context.m_needed_objects.clear();
-        context.m_requested_objects.clear();
+        context.stopSynchronizing();
         logger(Logging::DEBUGGING) << context << "Connection set to idle state.";
         return 1;
       }
     }
 
     auto blockHash = get_block_hash(b);
-    auto req_it = context.m_requested_objects.find(blockHash);
-    if (req_it == context.m_requested_objects.end()) {
+    if (requested.erase(blockHash) == 0) {
       logger(Logging::ERROR) << context << "sent wrong NOTIFY_RESPONSE_GET_OBJECTS: block with id=" << Common::podToHex(blockHash)
         << " wasn't requested, dropping connection";
       context.misbehaved();
@@ -455,16 +466,15 @@ int CryptoNoteProtocolHandler::handle_response_get_objects(int command, NOTIFY_R
       return 1;
     }
 
-    context.m_requested_objects.erase(req_it);
   }
 
-  if (context.m_requested_objects.size()) {
-    logger(Logging::ERROR, Logging::BRIGHT_RED) << context <<
-      "returned not all requested objects (context.m_requested_objects.size()="
-      << context.m_requested_objects.size() << "), dropping connection";
+  if (!requested.empty()) {
+    logger(Logging::ERROR, Logging::BRIGHT_RED) << context << "has not sent " << requested.size() << " of the requested blocks, dropping connection";
     context.shutdown();
     return 1;
   }
+
+  requestBlocks(context);
 
   {
     m_core.pause_mining();
@@ -482,8 +492,8 @@ int CryptoNoteProtocolHandler::handle_response_get_objects(int command, NOTIFY_R
   m_core.get_blockchain_top(height, top);
   logger(DEBUGGING, BRIGHT_GREEN) << "Local blockchain updated, new height = " << height;
 
-  if (!m_stop && context.m_state == CryptoNoteConnectionContext::state_synchronizing) {
-    request_missing_objects(context, true);
+  if (!m_stop && context.m_state == CryptoNoteConnectionContext::state_synchronizing && context.m_requests.empty()) {
+    request_missing_objects(context);
   }
 
   return 1;
@@ -558,9 +568,7 @@ int CryptoNoteProtocolHandler::processObjects(CryptoNoteConnectionContext& conte
 				
 				<< "Block already exists, switching to idle state";
 				
-			context.m_state = CryptoNoteConnectionContext::state_idle;
-			context.m_needed_objects.clear();
-			context.m_requested_objects.clear();
+			context.stopSynchronizing();
 			
 			return 1;
 		}
@@ -598,24 +606,32 @@ int CryptoNoteProtocolHandler::handle_request_chain(int command, NOTIFY_REQUEST_
   return 1;
 }
 // --------------------------------
-bool CryptoNoteProtocolHandler::request_missing_objects(CryptoNoteConnectionContext& context, bool check_having_blocks) {
-  if (context.m_needed_objects.size()) {
-    //we know objects that we need, request this objects
-    NOTIFY_REQUEST_GET_OBJECTS::request req;
-    size_t count = 0;
-    auto it = context.m_needed_objects.begin();
-
-    while (it != context.m_needed_objects.end() && count < BLOCKS_SYNCHRONIZING_DEFAULT_COUNT) {
-      if (!(check_having_blocks && m_core.have_block(*it))) {
-        req.blocks.push_back(*it);
-        ++count;
-        context.m_requested_objects.insert(*it);
+void CryptoNoteProtocolHandler::requestBlocks(CryptoNoteConnectionContext& context) {
+  while (context.m_state == CryptoNoteConnectionContext::state_synchronizing && !context.m_needed_objects.empty() && context.m_requests.size() < REQUESTS_AHEAD) {
+    NOTIFY_REQUEST_GET_OBJECTS::request request;
+    std::unordered_set<Crypto::Hash> requested;
+    while (!context.m_needed_objects.empty() && request.blocks.size() < BLOCKS_SYNCHRONIZING_DEFAULT_COUNT) {
+      const Crypto::Hash hash = context.m_needed_objects.front();
+      context.m_needed_objects.pop_front();
+      if (!m_core.have_block(hash) && requested.insert(hash).second) {
+        request.blocks.push_back(hash);
       }
-      it = context.m_needed_objects.erase(it);
     }
-    logger(Logging::TRACE) << context << "-->>NOTIFY_REQUEST_GET_OBJECTS: blocks.size()=" << req.blocks.size() << ", txs.size()=" << req.txs.size();
-    post_notify<NOTIFY_REQUEST_GET_OBJECTS>(*m_p2p, req, context);
-  } else if (context.m_last_response_height < context.m_remote_blockchain_height - 1) {//we have to fetch more objects ids, request blockchain entry
+    if (request.blocks.empty()) {
+      break;
+    }
+    logger(Logging::TRACE) << context << "-->>NOTIFY_REQUEST_GET_OBJECTS: blocks.size()=" << request.blocks.size();
+    context.m_requests.push_back(std::move(requested));
+    post_notify<NOTIFY_REQUEST_GET_OBJECTS>(*m_p2p, request, context);
+  }
+}
+// --------------------------------
+bool CryptoNoteProtocolHandler::request_missing_objects(CryptoNoteConnectionContext& context) {
+  requestBlocks(context);
+  if (!context.m_requests.empty()) {
+    return true;
+  }
+  if (context.m_last_response_height < context.m_remote_blockchain_height - 1) {//we have to fetch more objects ids, request blockchain entry
 
     NOTIFY_REQUEST_CHAIN::request r = NOTIFY_REQUEST_CHAIN::request{};
     r.block_ids = m_core.buildSparseChain();
@@ -625,13 +641,13 @@ bool CryptoNoteProtocolHandler::request_missing_objects(CryptoNoteConnectionCont
     if (!(context.m_last_response_height ==
       context.m_remote_blockchain_height - 1 &&
       !context.m_needed_objects.size() &&
-      !context.m_requested_objects.size())) {
+      context.m_requests.empty())) {
       logger(Logging::ERROR, Logging::BRIGHT_RED)
         << "request_missing_blocks final condition failed!"
         << "\r\nm_last_response_height=" << context.m_last_response_height
         << "\r\nm_remote_blockchain_height=" << context.m_remote_blockchain_height
         << "\r\nm_needed_objects.size()=" << context.m_needed_objects.size()
-        << "\r\nm_requested_objects.size()=" << context.m_requested_objects.size() 
+        << "\r\nrequests=" << context.m_requests.size() 
         << "\r\non connection [" << context << "]";
       return false;
     }
@@ -713,7 +729,7 @@ int CryptoNoteProtocolHandler::handle_response_chain_entry(int command, NOTIFY_R
       context.m_needed_objects.push_back(bl_id);
   }
 
-  request_missing_objects(context, false);                                         
+  request_missing_objects(context);                                         
   return 1;                                                                        
 }                                                                                  
 // --------------------------------

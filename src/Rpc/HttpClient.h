@@ -7,6 +7,8 @@
 
 #include <memory>
 
+#include <chrono>
+
 #include <HTTP/HttpRequest.h>
 #include <HTTP/HttpResponse.h>
 #include <System/TcpConnection.h>
@@ -30,16 +32,20 @@ public:
   // The address may begin with "user:password@"
   HttpClient(System::Dispatcher& dispatcher, const std::string& address, uint16_t port);
   ~HttpClient();
+  // Waits for the answer no longer than this
+  void setTimeout(std::chrono::milliseconds timeout) { m_timeout = timeout; }
   void request(const HttpRequest& req, HttpResponse& res);
   
   bool isConnected() const;
 
 private:
+  void talk(const HttpRequest& req, HttpResponse& res);
   void connect();
   void disconnect();
 
   std::string m_address;
   std::string m_authorization;
+  std::chrono::milliseconds m_timeout = std::chrono::minutes(1);
   const uint16_t m_port;
 
   bool m_connected = false;

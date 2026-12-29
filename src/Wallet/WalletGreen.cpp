@@ -1898,7 +1898,7 @@ void WalletGreen::transactionUpdated(const TransactionInformation& transactionIn
   } else {
     isNew = true;
     transactionId = insertBlockchainTransaction(transactionInfo, totalAmount);
-    m_fusionTxsCache.emplace(transactionId, isFusionTransaction(*it));
+    m_fusionTxsCache.emplace(transactionId, isFusionTransaction(m_transactions.get<RandomAccessIndex>()[transactionId]));
   }
 
   if (transactionInfo.blockHeight != CryptoNote::WALLET_UNCONFIRMED_TRANSACTION_HEIGHT) {

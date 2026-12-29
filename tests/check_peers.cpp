@@ -206,6 +206,27 @@ TEST("nodes find each other by IPv4 and IPv6 and exchange blocks") {
   CHECK(soon([&] { return a.height() == 5 && b.height() == 5; }));
 }
 
+TEST("a long chain comes in many portions, from two nodes at once") {
+  constexpr uint32_t LENGTH = 1501;
+  Node a(45711);
+  while (a.height() < LENGTH && check::mineInThePast(a.core)) {
+  }
+  CHECK(a.height() == LENGTH);
+
+  Node b(45712, {{V4, 45711}});
+  CHECK(soon([&] { return b.height() == LENGTH; }, 60s));
+
+  Node c(45713, {{V4, 45711}, {V4, 45712}});
+  CHECK(soon([&] { return c.height() == LENGTH; }, 60s));
+  CHECK(c.core.get_tail_id() == a.core.get_tail_id());
+  CHECK(soon([&] { return c.server.get_outgoing_connections_count() == 2; }));
+  CHECK(a.server.get_connections_count() == 2 && b.server.get_connections_count() == 2);
+
+  // Everybody goes on listening
+  CHECK(check::mineInThePast(b.core));
+  CHECK(soon([&] { return a.height() == LENGTH + 1 && c.height() == LENGTH + 1; }));
+}
+
 TEST("a node connects again after the other one has been restarted") {
   Node b(45712, {{V4, 45711}});
   {

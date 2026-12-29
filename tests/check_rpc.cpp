@@ -2,6 +2,7 @@
 #include "check.h"
 #include "check_log.h"
 
+#include <chrono>
 #include <string>
 #include <utility>
 
@@ -11,12 +12,14 @@
 #include "Rpc/HttpClient.h"
 #include "Rpc/HttpServer.h"
 #include "System/Dispatcher.h"
+#include "System/IpAddress.h"
+#include "System/TcpListener.h"
 
 using namespace CryptoNote;
 
 namespace {
 
-constexpr uint16_t PORT = 45713;
+constexpr uint16_t PORT = 45733;
 
 class Echo : public HttpServer {
 public:
@@ -89,6 +92,20 @@ TEST("a page of a foreign site is refused") {
   CHECK(ask(dispatcher, "127.0.0.1").getStatus() == HttpResponse::STATUS_200);
   CHECK(ask(dispatcher, "127.0.0.1", "http://evil.example").getStatus() != HttpResponse::STATUS_200);
   server.stop();
+}
+
+TEST("a node that does not answer is not waited for forever") {
+  System::Dispatcher dispatcher;
+  System::TcpListener silent(dispatcher, *System::IpAddress::parse("127.0.0.1"), PORT);
+  HttpClient client(dispatcher, "127.0.0.1", PORT);
+  client.setTimeout(std::chrono::milliseconds(200));
+  HttpRequest request;
+  request.setUrl("/getinfo");
+  HttpResponse response;
+  const auto started = std::chrono::steady_clock::now();
+  CHECK(check::throws([&] { client.request(request, response); }));
+  const auto passed = std::chrono::steady_clock::now() - started;
+  CHECK(passed >= std::chrono::milliseconds(150) && passed < std::chrono::seconds(10));
 }
 
 int main() { return check::run(); }

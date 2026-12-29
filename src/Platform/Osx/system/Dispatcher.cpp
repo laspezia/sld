@@ -4,6 +4,7 @@
 // Please see the included LICENSE file for more information.
 
 #include "Dispatcher.h"
+#include "System/ContextStack.h"
 
 #include "Context.h"
 #include "ErrorMessage.h"
@@ -51,7 +52,6 @@ namespace System
             pthread_mutex_t &mutex;
         };
 
-        const size_t STACK_SIZE = 64 * 1024;
 
     } // namespace
 
@@ -133,9 +133,9 @@ namespace System
         while (firstReusableContext != nullptr)
         {
             auto ucontext = static_cast<uctx *>(firstReusableContext->uctx);
-            auto stackPtr = static_cast<uint8_t *>(firstReusableContext->stackPtr);
+            void *stackPtr = firstReusableContext->stackPtr;
             firstReusableContext = firstReusableContext->next;
-            delete[] stackPtr;
+            ContextStack::release(stackPtr);
             delete ucontext;
         }
 
@@ -153,9 +153,9 @@ namespace System
         while (firstReusableContext != nullptr)
         {
             auto ucontext = static_cast<uctx *>(firstReusableContext->uctx);
-            auto stackPtr = static_cast<uint8_t *>(firstReusableContext->stackPtr);
+            void *stackPtr = firstReusableContext->stackPtr;
             firstReusableContext = firstReusableContext->next;
-            delete[] stackPtr;
+            ContextStack::release(stackPtr);
             delete ucontext;
         }
     }
@@ -428,9 +428,9 @@ namespace System
         if (firstReusableContext == nullptr)
         {
             uctx *newlyCreatedContext = new uctx;
-            uint8_t *stackPointer = new uint8_t[STACK_SIZE];
+            void *stackPointer = ContextStack::allocate();
             static_cast<uctx *>(newlyCreatedContext)->uc_stack.ss_sp = stackPointer;
-            static_cast<uctx *>(newlyCreatedContext)->uc_stack.ss_size = STACK_SIZE;
+            static_cast<uctx *>(newlyCreatedContext)->uc_stack.ss_size = ContextStack::SIZE;
 
             ContextMakingData makingData {newlyCreatedContext, this};
             makecontext(

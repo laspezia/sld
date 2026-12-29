@@ -1,3 +1,23 @@
+Fluorine version:
+ Build #782
+  - IMPORTANT: the storage is new. At the first start the index of the chain is made again, it takes about 20 minutes. The files
+    cache.data, idx.data and chainidx.data are not needed any more, and an older daemon will not work with chain.data after that;
+  - IMPORTANT: wallet files are read as before, but an older wallet will not open a file saved by the new one;
+  - daemon: IPv6 along with IPv4;
+  - daemon: settings in sldd.conf next to the program, everything the command line has;
+  - daemon: rollback command and --rollback option, the last blocks are taken again from the network;
+  - daemon: the chain survives a power cut;
+  - daemon: 400 MB of memory instead of 5 GB, a start in a second;
+  - daemon: catching up with the network is several times faster;
+  - daemon: nodes with home addresses find each other;
+  - daemon: limits on everything a stranger may send, bans for those who break the rules;
+  - daemon: RPC with a name and a password, pages of foreign sites are refused;
+  - daemon: checkpoints up to block 14 350 000;
+  - wallets: half a megabyte instead of 460;
+  - wallets and miner: --daemon-address user:password@host:port;
+  - payment service: listens on 127.0.0.1 unless told otherwise;
+  - many crashes fixed;
+
 Oxygen version:
  Build #52
   - internal build - code refactoring;
