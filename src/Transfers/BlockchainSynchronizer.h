@@ -63,6 +63,13 @@ private:
     std::vector<Crypto::Hash> knownBlocks;
   };
 
+  // A question on its way. The node writes the answer right here, so it has to live until the answer comes.
+  struct BlocksQuery {
+    GetBlocksResponse response;
+    std::promise<std::error_code> promise;
+    std::future<std::error_code> answer = promise.get_future();
+  };
+
   struct GetPoolResponse {
     bool isLastKnownBlockActual;
     std::vector<std::unique_ptr<ITransactionReader>> newTxs;
@@ -90,8 +97,11 @@ private:
   //void startSync();
   void startPoolSync();
   void startBlockchainSync();
+  std::unique_ptr<BlocksQuery> askForBlocks(GetBlocksRequest&& request);
+  void forgetQueryAhead();
 
-  void processBlocks(GetBlocksResponse& response);
+  // Whether there have been new blocks and everything is right
+  bool processBlocks(GetBlocksResponse& response);
   UpdateConsumersResult updateConsumers(const BlockchainInterval& interval, const std::vector<CompleteBlock>& blocks);
   std::error_code processPoolTxs(GetPoolResponse& response);
   std::error_code getPoolSymmetricDifferenceSync(GetPoolRequest&& request, GetPoolResponse& response);
@@ -123,6 +133,8 @@ private:
   State m_currentState;
   State m_futureState;
   std::unique_ptr<std::thread> workingThread;
+  // While one portion of blocks is being looked through, the next one is on its way
+  std::unique_ptr<BlocksQuery> m_queryAhead;
   std::list<std::pair<const ITransactionReader*, std::promise<std::error_code>>> m_addTransactionTasks;
   std::list<std::pair<const Crypto::Hash*, std::promise<void>>> m_removeTransactionTasks;
 

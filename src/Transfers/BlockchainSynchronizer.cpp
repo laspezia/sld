@@ -243,6 +243,7 @@ void BlockchainSynchronizer::workingProcedure() {
   while (!checkIfShouldStop()) {
     actualizeFutureState();
   }
+  forgetQueryAhead();
 
   actualizeFutureState();
 }
@@ -332,41 +333,60 @@ BlockchainSynchronizer::GetBlocksRequest BlockchainSynchronizer::getCommonHistor
   return request;
 }
 
+std::unique_ptr<BlockchainSynchronizer::BlocksQuery> BlockchainSynchronizer::askForBlocks(GetBlocksRequest&& request) {
+  auto query = std::make_unique<BlocksQuery>();
+  BlocksQuery* const place = query.get();
+  m_node.queryBlocks(std::move(request.knownBlocks), request.syncStart.timestamp, place->response.newBlocks, place->response.startHeight,
+    [place](std::error_code ec) {
+      // The query may be gone as soon as the result is known
+      auto promise = std::move(place->promise);
+      promise.set_value(ec);
+    });
+  return query;
+}
+
+void BlockchainSynchronizer::forgetQueryAhead() {
+  if (m_queryAhead) {
+    m_queryAhead->answer.wait();
+    m_queryAhead.reset();
+  }
+}
+
 void BlockchainSynchronizer::startBlockchainSync() {
-  GetBlocksResponse response;
-  GetBlocksRequest req = getCommonHistory();
-
   try {
-    if (!req.knownBlocks.empty()) {
-      auto queryBlocksCompleted = std::promise<std::error_code>();
-      auto queryBlocksWaitFuture = queryBlocksCompleted.get_future();
-
-      m_node.queryBlocks(
-        std::move(req.knownBlocks),
-        req.syncStart.timestamp,
-        response.newBlocks,
-        response.startHeight,
-        [&queryBlocksCompleted](std::error_code ec) {
-          auto detachedPromise = std::move(queryBlocksCompleted);
-          detachedPromise.set_value(ec);
-        });
-
-      std::error_code ec = queryBlocksWaitFuture.get();
-
-      if (ec) {
-        setFutureStateIf(State::idle, [this] { return m_futureState != State::stopped; });
-        m_observerManager.notify(&IBlockchainSynchronizerObserver::synchronizationCompleted, ec);
-      } else {
-        processBlocks(response);
+    std::unique_ptr<BlocksQuery> query = std::move(m_queryAhead);
+    if (!query) {
+      GetBlocksRequest request = getCommonHistory();
+      if (request.knownBlocks.empty()) {
+        return;
       }
+      query = askForBlocks(std::move(request));
     }
-  } catch (std::exception&) {
+
+    const std::error_code ec = query->answer.get();
+    if (ec) {
+      setFutureStateIf(State::idle, [this] { return m_futureState != State::stopped; });
+      m_observerManager.notify(&IBlockchainSynchronizerObserver::synchronizationCompleted, ec);
+      return;
+    }
+
+    const GetBlocksResponse& response = query->response;
+    if (response.newBlocks.size() > 1 && response.startHeight + response.newBlocks.size() < m_node.getLocalBlockCount() && !checkIfShouldStop()) {
+      GetBlocksRequest request = getCommonHistory();
+      request.knownBlocks.insert(request.knownBlocks.begin(), response.newBlocks.back().blockHash);
+      m_queryAhead = askForBlocks(std::move(request));
+    }
+    if (!processBlocks(query->response)) {
+      forgetQueryAhead();
+    }
+  } catch (const std::exception&) {
+    forgetQueryAhead();
     setFutureStateIf(State::idle,  [this] { return m_futureState != State::stopped; });
     m_observerManager.notify(&IBlockchainSynchronizerObserver::synchronizationCompleted, std::make_error_code(std::errc::invalid_argument));
   }
 }
 
-void BlockchainSynchronizer::processBlocks(GetBlocksResponse& response) {
+bool BlockchainSynchronizer::processBlocks(GetBlocksResponse& response) {
   BlockchainInterval interval;
   interval.startHeight = response.startHeight;
   std::vector<CompleteBlock> blocks;
@@ -390,13 +410,14 @@ void BlockchainSynchronizer::processBlocks(GetBlocksResponse& response) {
       } catch (std::exception&) {
         setFutureStateIf(State::idle, [this] { return m_futureState != State::stopped; });
         m_observerManager.notify(&IBlockchainSynchronizerObserver::synchronizationCompleted, std::make_error_code(std::errc::invalid_argument));
-        return;
+        return false;
       }
     }
 
     blocks.push_back(std::move(completeBlock));
   }
 
+  bool isAdded = false;
   uint32_t processedBlockCount = response.startHeight + static_cast<uint32_t>(response.newBlocks.size());
   if (!checkIfShouldStop()) {
     response.newBlocks.clear();
@@ -419,6 +440,7 @@ void BlockchainSynchronizer::processBlocks(GetBlocksResponse& response) {
       }
 
     case UpdateConsumersResult::addedNewBlocks:
+      isAdded = result == UpdateConsumersResult::addedNewBlocks;
       setFutureState(State::blockchainSync);
       m_observerManager.notify(
         &IBlockchainSynchronizerObserver::synchronizationProgressUpdated,
@@ -434,7 +456,9 @@ void BlockchainSynchronizer::processBlocks(GetBlocksResponse& response) {
 
   if (checkIfShouldStop()) { //Sic!
     m_observerManager.notify(&IBlockchainSynchronizerObserver::synchronizationCompleted, std::make_error_code(std::errc::interrupted));
+    return false;
   }
+  return isAdded;
 }
 
 /// \pre m_consumersMutex is locked

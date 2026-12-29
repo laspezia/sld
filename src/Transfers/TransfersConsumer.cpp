@@ -5,10 +5,12 @@
 
 #include "TransfersConsumer.h"
 
+#include <atomic>
+#include <iterator>
 #include <numeric>
+#include <thread>
 
 #include "CommonTypes.h"
-#include "Common/BlockingQueue.h"
 #include "CryptoNoteCore/CryptoNoteFormatUtils.h"
 #include "CryptoNoteCore/TransactionApi.h"
 #include "CryptoNoteCore/TransactionExtra.h"
@@ -186,77 +188,51 @@ bool TransfersConsumer::onNewBlocks(const CompleteBlock* blocks, uint32_t startH
 
   struct PreprocessedTx : Tx, PreprocessInfo {};
 
-  std::vector<PreprocessedTx> preprocessedTransactions;
-  std::mutex preprocessedTransactionsMutex;
+  std::vector<Tx> items;
+  for (uint32_t i = 0; i < count; ++i) {
+    const auto& block = blocks[i].block;
+    // What was before the wallet is of no interest to it
+    if (!block.has_value() || (m_syncStart.timestamp && block->timestamp < m_syncStart.timestamp)) {
+      continue;
+    }
 
-  size_t workers = std::thread::hardware_concurrency();
-  if (workers == 0) {
-    workers = 2;
+    TransactionBlockInfo blockInfo;
+    blockInfo.height = startHeight + i;
+    blockInfo.timestamp = block->timestamp;
+    blockInfo.transactionIndex = 0; // position in block
+    for (const auto& tx : blocks[i].transactions) {
+      if (tx->getTransactionPublicKey() != NULL_PUBLIC_KEY) {
+        items.push_back({blockInfo, tx.get()});
+      }
+      ++blockInfo.transactionIndex;
+    }
   }
 
-  BlockingQueue<Tx> inputQueue(workers * 2);
-
+  // Looking for our outputs is nearly all the work of a wallet. One transaction takes so little time that handing them out one by
+  // one, through a queue with a lock, used to take more than the work itself.
+  constexpr size_t PORTION = 16;
+  const size_t workers = std::min<size_t>(std::max(1u, std::thread::hardware_concurrency()), items.size() / PORTION + 1);
+  std::vector<std::vector<PreprocessedTx>> results(workers);
+  std::atomic<size_t> next(0);
   std::atomic<bool> stopProcessing(false);
-
-  auto pushingThread = std::async(std::launch::async, [&] {
-    for( uint32_t i = 0; i < count && !stopProcessing; ++i) {
-      const auto& block = blocks[i].block;
-
-      if (!block.has_value()) {
-        continue;
-      }
-
-      // filter by syncStartTimestamp
-      if (m_syncStart.timestamp && block->timestamp < m_syncStart.timestamp) {
-        continue;
-      }
-
-      TransactionBlockInfo blockInfo;
-      blockInfo.height = startHeight + i;
-      blockInfo.timestamp = block->timestamp;
-      blockInfo.transactionIndex = 0; // position in block
-	  
-//std::cout << "height: " << blockInfo.height << " startHeight: " << startHeight << std::endl;
-
-
-      for (const auto& tx : blocks[i].transactions) {
-        auto pubKey = tx->getTransactionPublicKey();
-        if (pubKey == NULL_PUBLIC_KEY) {
-          ++blockInfo.transactionIndex;
-          continue;
+  const auto processingFunction = [&](size_t worker) {
+    for (size_t first = next.fetch_add(PORTION); first < items.size() && !stopProcessing; first = next.fetch_add(PORTION)) {
+      for (size_t i = first; i < std::min(first + PORTION, items.size()); ++i) {
+        PreprocessedTx output;
+        static_cast<Tx&>(output) = items[i];
+        if (const std::error_code ec = preprocessOutputs(items[i].blockInfo, *items[i].tx, output)) {
+          stopProcessing = true;
+          return ec;
         }
-
-        Tx item = { blockInfo, tx.get() };
-        inputQueue.push(item);
-        ++blockInfo.transactionIndex;
+        results[worker].push_back(std::move(output));
       }
     }
-
-    inputQueue.close();
-  });
-
-  auto processingFunction = [&] {
-    Tx item;
-    std::error_code ec;
-    while (!stopProcessing && inputQueue.pop(item)) {
-      PreprocessedTx output;
-      static_cast<Tx&>(output) = item;
-
-      ec = preprocessOutputs(item.blockInfo, *item.tx, output);
-      if (ec) {
-        stopProcessing = true;
-        break;
-      }
-
-      std::lock_guard<std::mutex> lk(preprocessedTransactionsMutex);
-      preprocessedTransactions.push_back(std::move(output));
-    }
-    return ec;
+    return std::error_code();
   };
 
   std::vector<std::future<std::error_code>> processingThreads;
   for (size_t i = 0; i < workers; ++i) {
-    processingThreads.push_back(std::async(std::launch::async, processingFunction));
+    processingThreads.push_back(std::async(std::launch::async, processingFunction, i));
   }
 
   std::error_code processingError;
@@ -271,6 +247,12 @@ bool TransfersConsumer::onNewBlocks(const CompleteBlock* blocks, uint32_t startH
     } catch (const std::exception&) {
       processingError = std::make_error_code(std::errc::operation_canceled);
     }
+  }
+
+  std::vector<PreprocessedTx> preprocessedTransactions;
+  preprocessedTransactions.reserve(items.size());
+  for (auto& result : results) {
+    std::move(result.begin(), result.end(), std::back_inserter(preprocessedTransactions));
   }
 
   std::vector<Crypto::Hash> blockHashes = getBlockHashes(blocks, count);
