@@ -58,6 +58,7 @@ public:
 
 private:
   struct Proof {
+    uint8_t majorVersion;
     BinaryArray blob;
     Crypto::Hash result;
   };
@@ -74,11 +75,12 @@ private:
   void compute(std::vector<Proof> proofs, std::vector<Input> inputs, const RingReader& reader);
   void remember(const Crypto::Hash& id, RingCheck result);
   Crypto::cn_context& context(size_t number);
+  static Crypto::Hash proofId(uint8_t majorVersion, BinaryArray blob);
   static Crypto::Hash ringId(const Transaction& transaction, const Crypto::Hash& prefixHash, size_t input);
   static RingCheck check(const Transaction& transaction, const Crypto::Hash& prefixHash, size_t input, Ring ring);
 
   std::vector<std::unique_ptr<Crypto::cn_context>> m_contexts;
-  // By the hash of exactly the bytes the proof is computed from
+  // By the hash of exactly the bytes the proof is computed from, and of the version
   std::unordered_map<Crypto::Hash, Crypto::Hash> m_proofs;
   std::unordered_map<Crypto::Hash, RingCheck> m_rings;
   unsigned m_threads = 1;

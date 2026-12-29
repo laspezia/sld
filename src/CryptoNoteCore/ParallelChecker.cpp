@@ -64,7 +64,7 @@ void ParallelChecker::prepare(const std::vector<Work>& blocks, const RingReader&
   std::vector<Proof> proofs;
   std::vector<Input> inputs;
   for (const Work& work : blocks) {
-    Proof proof;
+    Proof proof{work.block.majorVersion, {}, {}};
     if (getProofOfWorkBlob(work.block, proof.blob)) {
       proofs.push_back(std::move(proof));
     }
@@ -118,7 +118,7 @@ void ParallelChecker::compute(std::vector<Proof> proofs, std::vector<Input> inpu
   }
   share(count, threads, [&](size_t i, size_t thread) {
     if (i < proofs.size()) {
-      computeProofOfWork(*m_contexts[thread], proofs[i].blob, proofs[i].result);
+      computeProofOfWork(*m_contexts[thread], proofs[i].majorVersion, proofs[i].blob, proofs[i].result);
     } else {
       Input& input = inputs[i - proofs.size()];
       input.result = check(*input.transaction, input.prefixHash, input.number, std::move(*input.ring));
@@ -129,7 +129,7 @@ void ParallelChecker::compute(std::vector<Proof> proofs, std::vector<Input> inpu
     m_proofs.clear();
   }
   for (const Proof& proof : proofs) {
-    m_proofs.emplace(getBinaryArrayHash(proof.blob), proof.result);
+    m_proofs.emplace(proofId(proof.majorVersion, proof.blob), proof.result);
   }
   for (Input& input : inputs) {
     remember(input.id, std::move(input.result));
@@ -142,11 +142,11 @@ bool ParallelChecker::proof(const Block& block, Crypto::Hash& result) {
     return false;
   }
 
-  const auto found = m_proofs.find(getBinaryArrayHash(blob));
+  const auto found = m_proofs.find(proofId(block.majorVersion, blob));
   if (found != m_proofs.end()) {
     result = found->second;
   } else {
-    computeProofOfWork(context(0), blob, result);
+    computeProofOfWork(context(0), block.majorVersion, blob, result);
   }
   return true;
 }
@@ -175,6 +175,12 @@ void ParallelChecker::remember(const Crypto::Hash& id, RingCheck result) {
 }
 
 // The hash of the prefix covers the inputs, but not the signatures.
+// The work is done for the outer block, and the same outer block may be put around blocks of different versions
+Crypto::Hash ParallelChecker::proofId(uint8_t majorVersion, BinaryArray blob) {
+  blob.push_back(majorVersion);
+  return getBinaryArrayHash(blob);
+}
+
 Crypto::Hash ParallelChecker::ringId(const Transaction& transaction, const Crypto::Hash& prefixHash, size_t input) {
   const std::vector<Crypto::Signature>& signatures = transaction.signatures[input];
   BinaryArray data(sizeof prefixHash + sizeof input + signatures.size() * sizeof(Crypto::Signature));

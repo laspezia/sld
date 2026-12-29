@@ -27,6 +27,7 @@ Fluorine version:
   - payment service: reset with a new key keeps the old container in a file nearby;
   - wallet: hundreds of thousands of payments are no burden any more;
   - wallet: the history takes amounts and fees of sent payments from the chain, small change that went to the miner used to be missed;
+  - daemon and miner: Argon2d proof of work is ready and switched off. A test chain goes over to it at block 100;
   - daemon: the program is smaller by a sixth, 1.8 MB;
   - daemon: --print-genesis-tx is gone, the first block of a new coin is made by a program of its own, sldg;
   - many crashes fixed;

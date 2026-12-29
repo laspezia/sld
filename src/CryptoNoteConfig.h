@@ -87,6 +87,18 @@ namespace CryptoNote
 		// after the whole chain has been checked and the nodes have been updated.
 		const uint32_t STRICT_RULES_HEIGHT                           = 0xFFFFFFFF;
 
+		// From this block on the proof of work is Argon2d, the version of a block is 5. Old nodes and miners stop there, so the height is
+		// set only after everybody has been told. A test chain goes over by itself to try it.
+		const uint32_t ARGON2_HEIGHT                                 = 0xFFFFFFFF;
+		const uint32_t ARGON2_HEIGHT_TESTNET                         = 100;
+		// In the tests of 2019 up to 512 KB the one with more cores got more, with 1024 KB a strong server had little over a plain
+		// machine: its threads did not fit into the caches any more. The caches have grown since then.
+		const uint32_t ARGON2_MEMORY_KB                              = 1024;
+		// How many times more hashes a second the same machines give than before. The difficulty is multiplied by it at the change,
+		// or the blocks would pour or stop until it finds its new place.
+		const uint64_t ARGON2_SPEEDUP_NUMERATOR                      = 9;
+		const uint64_t ARGON2_SPEEDUP_DENOMINATOR                    = 2;
+
 		const uint64_t CRYPTONOTE_NUMBER_OF_PERIODS_TO_FORGET_TX_DELETED_FROM_POOL = 7;  // CRYPTONOTE_NUMBER_OF_PERIODS_TO_FORGET_TX_DELETED_FROM_POOL * CRYPTONOTE_MEMPOOL_TX_LIVETIME = time to forget tx
 
 		const std::size_t   FUSION_TX_MAX_SIZE                            = CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE * 30 / 100;

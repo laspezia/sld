@@ -865,12 +865,33 @@ difficulty_type Currency::nextDifficultyZawy(
     return nextDiffZ;
 }
 // --------------------------------///
+// The blocks before the change of the proof of work were measured in other hashes. Their work is counted in the new ones, and the
+// difficulty goes on from the place where it was.
+void Currency::convertWork(std::vector<difficulty_type>& cumulativeDifficulties, uint64_t height) const {
+  const size_t count = cumulativeDifficulties.size();
+  if (!argon2At(height) || count == 0 || argon2At(height - count)) {
+    return;
+  }
+  difficulty_type before = cumulativeDifficulties[0];
+  difficulty_type sum = 0;
+  for (size_t i = 0; i < count; ++i) {
+    difficulty_type work = cumulativeDifficulties[i] - before;
+    before = cumulativeDifficulties[i];
+    if (!argon2At(height - count + i)) {
+      work = work * parameters::ARGON2_SPEEDUP_NUMERATOR / parameters::ARGON2_SPEEDUP_DENOMINATOR;
+    }
+    sum += i == 0 ? 0 : std::max<difficulty_type>(1, work);
+    cumulativeDifficulties[i] = sum;
+  }
+}
+// --------------------------------///
 difficulty_type Currency::nextDifficulty(
 	std::vector<uint64_t> timestamps,
 	std::vector<difficulty_type> cumulativeDifficulties, 
 	size_t height) const {
 //std::cout << std::endl;		
 //std::cout << grey << "HEIGHT = " << height << std::endl;
+	convertWork(cumulativeDifficulties, height);
 	size_t ver = 1;
 
 	if (parameters::DIFFICULTY_FNC_VER < 2 && height < Z_FORK_BLOCK_4) {
@@ -899,7 +920,7 @@ difficulty_type Currency::nextDifficulty(
 }		
 // --------------------------------///
 bool Currency::checkProofOfWork(const Block& block, difficulty_type difficulty, const Crypto::Hash& proofOfWork) const {
-  if (block.majorVersion < BLOCK_MAJOR_VERSION_1 || block.majorVersion > BLOCK_MAJOR_VERSION_4) {
+  if (block.majorVersion < BLOCK_MAJOR_VERSION_1 || block.majorVersion > BLOCK_MAJOR_VERSION_5) {
     logger(ERROR, BRIGHT_RED) << "Unknown block major version: " << int(block.majorVersion) << "." << int(block.minorVersion);
     return false;
   }

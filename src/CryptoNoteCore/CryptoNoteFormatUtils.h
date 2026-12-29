@@ -75,7 +75,8 @@ bool get_block_hash(const Block& b, Crypto::Hash& res);
 Crypto::Hash get_block_hash(const Block& b);
 // The bytes whose slow hash is the proof of work
 bool getProofOfWorkBlob(const Block& block, BinaryArray& blob);
-void computeProofOfWork(Crypto::cn_context& context, const BinaryArray& blob, Crypto::Hash& result);
+// The version of the block tells what the work is
+void computeProofOfWork(Crypto::cn_context& context, uint8_t majorVersion, const BinaryArray& blob, Crypto::Hash& result);
 bool get_block_longhash(Crypto::cn_context &context, const Block& b, Crypto::Hash& res);
 bool get_inputs_money_amount(const Transaction& tx, uint64_t& money);
 uint64_t get_outs_money_amount(const Transaction& tx);

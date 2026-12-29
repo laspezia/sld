@@ -53,9 +53,9 @@ struct Coin {
 
 class Node {
 public:
-  explicit Node(const std::string& name, bool fresh = true) :
+  explicit Node(const std::string& name, bool fresh = true, uint32_t argon2Height = parameters::ARGON2_HEIGHT_TESTNET) :
       folder(std::filesystem::temp_directory_path() / ("soldo-check-coins-" + name)),
-      currency(CurrencyBuilder(log()).testnet(true).currency()),
+      currency(CurrencyBuilder(log()).testnet(true).argon2Height(argon2Height).currency()),
       node(std::make_unique<core>(currency, nullptr, log())) {
     if (fresh) {
       std::filesystem::remove_all(folder);

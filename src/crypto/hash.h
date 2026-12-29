@@ -5,21 +5,11 @@
 //NEBBIOLO
 #pragma once
 
-#include "argon2.h"
 #include <stddef.h>
 
 #include <CryptoTypes.h>
 #include "generic-ops.h"
 ////////////////////////////////////////////////////////////////////////////
-//zz
-// Nebbiolo Definitions
-#define NEBBIOLO_HASHLEN 32 // The length of the resulting hash in bytes
-#define NEBBIOLO_SALTLEN 16 // The length of our salt in bytes
-#define NEBBIOLO_THREADS 1 // How many threads to use at once
-#define NEBBIOLO_ITERS   1 // How many iterations we perform as part of our slow-hash
-#define NEBBIOLO_MEMORY  512 // This value is in KiB (0.5MB)
-
-//zz
 namespace Crypto {
 
   extern "C" {
@@ -51,19 +41,18 @@ namespace Crypto {
   private:
 
     void *data;
+    void *argon2Memory = nullptr;
+    size_t argon2Size = 0;
     friend inline void cn_slow_hash(cn_context &, const void *, size_t, Hash &);
+    friend void argon2d_slow_hash(cn_context &, const void *, size_t, uint32_t, Hash &);
   };
 
   inline void cn_slow_hash(cn_context &context, const void *data, size_t length, Hash &hash) {
     (*cn_slow_hash_f)(context.data, data, length, reinterpret_cast<void *>(&hash));
   }
-//zz
-  inline void nebbiolo_slow_hash(const void *data, size_t length, Hash &hash) {
-    uint8_t salt[NEBBIOLO_SALTLEN];
-    memcpy(salt, data, sizeof(salt));
-    argon2d_hash_raw(NEBBIOLO_ITERS, NEBBIOLO_MEMORY, NEBBIOLO_THREADS, data, length, salt, NEBBIOLO_SALTLEN, hash.data, NEBBIOLO_HASHLEN);
-  }
-//zz
+// One pass, one lane, the first 16 bytes are the salt. The memory is kept in the context: taking it anew costs more than the hash
+  void argon2d_slow_hash(cn_context &context, const void *data, size_t length, uint32_t memoryKb, Hash &hash);
+
   inline void tree_hash(const Hash *hashes, size_t count, Hash &root_hash) {
     tree_hash(reinterpret_cast<const char (*)[HASH_SIZE]>(hashes), count, reinterpret_cast<char *>(&root_hash));
   }

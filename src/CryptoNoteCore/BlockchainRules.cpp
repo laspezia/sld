@@ -30,6 +30,9 @@ constexpr uint32_t KEY_IMAGE_CHECK_HEIGHT = 385000;
 
 uint8_t Blockchain::for_height_get_block_major_version(uint64_t height) const {
 #ifdef LEGACY_CODEBASE
+  if (m_currency.argon2At(height)) {
+    return BLOCK_MAJOR_VERSION_5;
+  }
   if (height > Z_FORK_BLOCK_3) {
     return BLOCK_MAJOR_VERSION_4;
   }

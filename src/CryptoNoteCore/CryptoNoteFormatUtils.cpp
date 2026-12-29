@@ -545,12 +545,12 @@ bool getProofOfWorkBlob(const Block& block, BinaryArray& blob) {
   return block.majorVersion < BLOCK_MAJOR_VERSION_3 ? get_block_hashing_blob(block, blob) : getRootBlockHashingBlob(block, blob);
 }
 
-void computeProofOfWork(cn_context& context, const BinaryArray& blob, Hash& result) {
-#ifdef QCC_CODEBASE
-  nebbiolo_slow_hash(blob.data(), blob.size(), result);
-#else
-  cn_slow_hash(context, blob.data(), blob.size(), result);
-#endif
+void computeProofOfWork(cn_context& context, uint8_t majorVersion, const BinaryArray& blob, Hash& result) {
+  if (majorVersion >= BLOCK_MAJOR_VERSION_5) {
+    argon2d_slow_hash(context, blob.data(), blob.size(), parameters::ARGON2_MEMORY_KB, result);
+  } else {
+    cn_slow_hash(context, blob.data(), blob.size(), result);
+  }
 }
 
 bool get_block_longhash(cn_context& context, const Block& block, Hash& result) {
@@ -558,7 +558,7 @@ bool get_block_longhash(cn_context& context, const Block& block, Hash& result) {
   if (!getProofOfWorkBlob(block, blob)) {
     return false;
   }
-  computeProofOfWork(context, blob, result);
+  computeProofOfWork(context, block.majorVersion, blob, result);
   return true;
 }
 // --------------------------------////////////////////
