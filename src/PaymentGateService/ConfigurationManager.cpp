@@ -74,7 +74,9 @@ bool ConfigurationManager::init(int argc, char** argv) {
     po::notify(confOptions);
 
     gateConfiguration.init(confOptions);
-    netNodeConfig.init(confOptions);
+    if (!netNodeConfig.init(confOptions)) {
+      throw ConfigurationError(netNodeConfig.getError().c_str());
+    }
     coreConfig.init(confOptions);
     remoteNodeConfig.init(confOptions);
 
@@ -84,7 +86,9 @@ bool ConfigurationManager::init(int argc, char** argv) {
 
   //command line options should override options from config file
   gateConfiguration.init(cmdOptions);
-  netNodeConfig.init(cmdOptions);
+  if (!netNodeConfig.init(cmdOptions)) {
+    throw ConfigurationError(netNodeConfig.getError().c_str());
+  }
   coreConfig.init(cmdOptions);
   remoteNodeConfig.init(cmdOptions);
 

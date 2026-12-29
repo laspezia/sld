@@ -18,7 +18,9 @@ class NetNodeConfig {
 public:
   NetNodeConfig();
   static void initOptions(boost::program_options::options_description& desc);
-  bool init(const boost::program_options::variables_map& vm);
+  // false: an address in the options cannot be read, the reason is in getError()
+  [[nodiscard]] bool init(const boost::program_options::variables_map& vm);
+  const std::string& getError() const { return error; }
 
   std::string getP2pStateFilename() const;
   bool getTestnet() const;
@@ -30,6 +32,13 @@ public:
   std::vector<NetworkAddress> getPriorityNodes() const;
   std::vector<NetworkAddress> getExclusiveNodes() const;
   std::vector<NetworkAddress> getSeedNodes() const;
+
+  // "host:port" given by name. The node resolves them itself when its network starts.
+  const std::vector<std::string>& getPeerNames() const { return peerNames; }
+  const std::vector<std::string>& getPriorityNodeNames() const { return priorityNodeNames; }
+  const std::vector<std::string>& getExclusiveNodeNames() const { return exclusiveNodeNames; }
+  const std::vector<std::string>& getSeedNodeNames() const { return seedNodeNames; }
+
   bool getHideMyPort() const;
   std::string getConfigFolder() const;
 
@@ -55,10 +64,15 @@ private:
   std::vector<NetworkAddress> priorityNodes;
   std::vector<NetworkAddress> exclusiveNodes;
   std::vector<NetworkAddress> seedNodes;
+  std::vector<std::string> peerNames;
+  std::vector<std::string> priorityNodeNames;
+  std::vector<std::string> exclusiveNodeNames;
+  std::vector<std::string> seedNodeNames;
   bool hideMyPort;
   std::string configFolder;
   std::string p2pStateFilename;
   bool testnet;
+  std::string error;
 };
 
 } //namespace nodetool

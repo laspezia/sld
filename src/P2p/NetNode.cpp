@@ -437,6 +437,31 @@ namespace CryptoNote
     auto seedNodes = config.getSeedNodes();
     std::copy(seedNodes.begin(), seedNodes.end(), std::back_inserter(m_seed_nodes));
 
+    std::vector<NetworkAddress> namedPeers;
+    for (const auto& name : config.getPeerNames()) {
+      append_net_address(namedPeers, name);
+    }
+    for (const auto& address : namedPeers) {
+      PeerlistEntry pe = boost::value_initialized<PeerlistEntry>();
+      pe.id = Crypto::rand<uint64_t>();
+      pe.adr = address;
+      m_command_line_peers.push_back(pe);
+    }
+    for (const auto& name : config.getPriorityNodeNames()) {
+      append_net_address(m_priority_peers, name);
+    }
+    for (const auto& name : config.getSeedNodeNames()) {
+      append_net_address(m_seed_nodes, name);
+    }
+    for (const auto& name : config.getExclusiveNodeNames()) {
+      append_net_address(m_exclusive_peers, name);
+    }
+    // An empty list means "connect to anybody", the opposite of what was asked.
+    if (!config.getExclusiveNodeNames().empty() && m_exclusive_peers.empty()) {
+      logger(ERROR, BRIGHT_RED) << "None of the exclusive nodes has been found";
+      return false;
+    }
+
     m_hide_my_port = config.getHideMyPort();
     return true;
   }
@@ -520,7 +545,12 @@ namespace CryptoNote
     if(m_external_port)
       logger(INFO) << "External port defined as " << m_external_port;
 
-    addPortMapping(logger, m_listeningPort);
+    // A node on 127.0.0.1 is not reachable from outside, so there is nothing to ask the router for.
+    if (System::Ipv4Address(m_bind_ip).isLoopback()) {
+      logger(INFO) << "Bound to loopback, UPnP port mapping skipped";
+    } else {
+      addPortMapping(logger, m_listeningPort);
+    }
 
     return true;
   }
@@ -1010,6 +1040,19 @@ return false;
         //and then do white list
         if(!make_expected_connections_count(true, m_config.m_net_config.connections_count))
           return false;
+      }
+    }
+
+    // Nobody from the lists answers. A seed is an ordinary node too: stay with it, otherwise a live seed whose own list
+    // is out of date leaves a new node alone forever.
+    if (!m_seed_nodes.empty() && get_outgoing_connections_count() == 0) {
+      const size_t start = Crypto::rand<size_t>() % m_seed_nodes.size();
+      for (size_t i = 0; i < m_seed_nodes.size() && !m_stop; ++i) {
+        const NetworkAddress& seed = m_seed_nodes[(start + i) % m_seed_nodes.size()];
+        if (try_to_connect_and_handshake_with_new_peer(seed)) {
+          logger(INFO) << "No other nodes yet, staying with the seed " << seed;
+          break;
+        }
       }
     }
 

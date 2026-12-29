@@ -71,7 +71,7 @@ namespace System
         }
 
         Ipv4Address address(ntohl(reinterpret_cast<sockaddr_in *>(addressInfo->ai_addr)->sin_addr.s_addr));
-        freeaddrinfo(addressInfo);
+        freeaddrinfo(addressInfos);
         return address;
     }
 

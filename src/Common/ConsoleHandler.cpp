@@ -72,11 +72,15 @@ void AsyncConsoleReader::stop() {
 
   m_stop = true;
   m_queue.close();
-#ifdef _WIN32
-  ::CloseHandle(::GetStdHandle(STD_INPUT_HANDLE));
-#endif
 
   if (m_thread.joinable()) {
+#ifdef _WIN32
+    // The thread sits in a read from the console until somebody presses Enter, and the daemon could not be stopped by RPC.
+    // Repeated, because the thread may be only on its way to the read.
+    while (::WaitForSingleObject(m_thread.native_handle(), 50) == WAIT_TIMEOUT) {
+      ::CancelSynchronousIo(m_thread.native_handle());
+    }
+#endif
     m_thread.join();
   }
 

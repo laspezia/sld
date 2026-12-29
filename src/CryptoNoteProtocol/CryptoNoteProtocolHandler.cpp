@@ -645,7 +645,6 @@ bool CryptoNoteProtocolHandler::on_connection_synchronized() {
 		logger(Logging::INFO, Logging::BRIGHT_YELLOW)<< "You may start the wallet app." << ENDL;                                 
 		logger(Logging::INFO, Logging::BRIGHT_YELLOW)<< ENDL;                                                                    
 		logger(Logging::INFO, Logging::BRIGHT_YELLOW)<< "Quit the daemon with \"exit\" command." << ENDL;                        
-		logger(Logging::INFO, Logging::BRIGHT_YELLOW)<< "Use \"save\" command to save blockchain." << ENDL;                      
 		logger(Logging::INFO, Logging::BRIGHT_YELLOW)<< "Otherwise, you will need to synchronize the blockchain again." << ENDL;
 		logger(Logging::INFO, Logging::BRIGHT_YELLOW)<< ENDL;
 		logger(Logging::INFO, Logging::BRIGHT_YELLOW)<< "Use \"help\" command to see the list of available commands." << ENDL;

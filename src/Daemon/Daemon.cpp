@@ -65,7 +65,7 @@ void print_genesis_tx_hex() {
 	std::string tx_hex = Common::toHex(txb);
 	std::cout << "Insert this line into your coin configuration file as is: " << std::endl;
 	std::cout << "const char GENESIS_COINBASE_TX_HEX[] = \"" << tx_hex << "\";" << std::endl;
-#ELSE
+#else
 	CryptoNote::Transaction tx = CryptoNote::CurrencyBuilder(logger).generateGenesisTransaction();
 	CryptoNote::BinaryArray txb = CryptoNote::toBinaryArray(tx);
 
@@ -239,7 +239,10 @@ int main(int argc, char* argv[])
     CoreConfig coreConfig;
     coreConfig.init(vm);
     NetNodeConfig netNodeConfig;
-    netNodeConfig.init(vm);
+    if (!netNodeConfig.init(vm)) {
+      logger(ERROR, BRIGHT_RED) << netNodeConfig.getError();
+      return 1;
+    }
     netNodeConfig.setTestnet(testnet_mode);
     MinerConfig minerConfig;
     minerConfig.init(vm);
