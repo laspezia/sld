@@ -106,6 +106,7 @@ namespace CryptoNote
     IP2pEndpoint* m_p2p;
     std::atomic<bool> m_synchronized;
   std::chrono::steady_clock::time_point m_branchWarning{};
+  std::chrono::steady_clock::time_point m_rulesWarning{};
     std::atomic<bool> m_stop;
 
     mutable std::mutex m_observedHeightMutex;

@@ -60,6 +60,10 @@ bool Blockchain::checkBlockVersion(const Block& block, const Crypto::Hash& hash)
   return true;
 }
 
+bool Blockchain::isOfOldRules(const Block& block) const {
+  return block.majorVersion == BLOCK_MAJOR_VERSION_4 && for_height_get_block_major_version(get_block_height(block)) == BLOCK_MAJOR_VERSION_5;
+}
+
 bool Blockchain::checkRootBlockSize(const Block& block, const Crypto::Hash& hash) const {
   if (block.majorVersion < BLOCK_MAJOR_VERSION_3) {
     return true;

@@ -440,6 +440,12 @@ int NodeServer::handle_handshake(COMMAND_HANDSHAKE::request& arg, COMMAND_HANDSH
   }
 
   context.version = arg.node_data.version;
+  // It comes again and again, and each time we would ask for its blocks only to refuse them
+  if (const auto old = m_oldPrograms.find(arg.node_data.peer_id); old != m_oldPrograms.end() && old->second > Clock::now()) {
+    logger(DEBUGGING) << context << "is an old program, we have already seen its blocks";
+    context.shutdown();
+    return 1;
+  }
   if (!m_payload_handler.process_payload_sync_data(arg.payload_data, context, true)) {
     context.misbehaved();
     return 1;
@@ -1042,6 +1048,13 @@ void NodeServer::connectionHandler(net_connection_id connectionId, P2pConnection
       ban(ctx, violation.empty() ? "wrong data" : violation.c_str());
     } else if (ctx.m_another_branch && !ctx.m_is_income) {
       m_failures[ctx.m_remote] = {8, Clock::now()};
+    }
+    if (ctx.m_another_rules) {
+      const auto now = Clock::now();
+      std::erase_if(m_oldPrograms, [now](const auto& item) { return item.second <= now; });
+      if (m_oldPrograms.size() < 1000) {
+        m_oldPrograms[ctx.peerId] = now + limits.ban;
+      }
     }
 
     interrupt_object(ctx);

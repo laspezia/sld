@@ -84,6 +84,7 @@ public:
   uint32_t get_this_peer_port() const { return m_listeningPort; }
   CryptoNoteProtocolHandler& get_payload_object() { return m_payload_handler; }
   PeerlistManager& getPeerlistManager() { return m_peerlist; }
+  size_t getOldProgramsCount() const { return m_oldPrograms.size(); }
   virtual uint64_t get_connections_count() override { return m_connections.size(); }
   size_t get_outgoing_connections_count() const;
 
@@ -196,6 +197,8 @@ private:
   };
   std::map<NetworkAddress, Failures> m_failures;
   std::map<System::IpAddress, Clock::time_point> m_bans;
+  // Old programs that do not know of the fork, by their own numbers: a new one may work at the same address
+  std::map<PeerIdType, Clock::time_point> m_oldPrograms;
   size_t m_pingsBack = 0;
 
   std::string m_config_folder;

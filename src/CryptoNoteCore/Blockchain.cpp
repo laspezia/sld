@@ -297,6 +297,9 @@ bool Blockchain::pushBlock(const Block& block, const std::vector<Transaction>& t
   }
   if (!isAdded) {
     bvc.m_verification_failed = true;
+    if (isOfOldRules(block)) {
+      bvc.m_another_branch = bvc.m_another_rules = true;
+    }
     return false;
   }
 

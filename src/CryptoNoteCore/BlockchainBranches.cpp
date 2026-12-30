@@ -33,6 +33,10 @@ bool Blockchain::addAlternativeBlock(const Block& block, const Crypto::Hash& has
   if (declaredHeight == 0) {
     return refuse("wrong miner transaction");
   }
+  if (isOfOldRules(block)) {
+    bvc.m_another_branch = bvc.m_another_rules = true;
+    return refuse("it is made by the rules before the fork");
+  }
   if (!m_checkpoints.is_alternative_block_allowed(getCurrentBlockchainHeight(), declaredHeight,
       m_currency.minedMoneyUnlockWindowAt(getCurrentBlockchainHeight()))) {
     bvc.m_another_branch = true;

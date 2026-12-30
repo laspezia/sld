@@ -496,6 +496,15 @@ void CryptoNoteProtocolHandler::onRefusedBlock(CryptoNoteConnectionContext& cont
 	context.shutdown();
 
 	const auto now = std::chrono::steady_clock::now();
+	if (result.m_another_rules) {
+		context.m_another_rules = true;
+		if (m_rulesWarning == std::chrono::steady_clock::time_point() || now >= m_rulesWarning + std::chrono::hours(1)) {
+			m_rulesWarning = now;
+			logger(Logging::WARNING, Logging::BRIGHT_YELLOW) << context << "is an old program: it goes on by the rules before block " << m_currency.forkHeight()
+				<< ". Its blocks and those of others like it are not taken. This node is all right, that one needs build 782 or newer.";
+		}
+		return;
+	}
 	if (m_branchWarning != std::chrono::steady_clock::time_point() && now < m_branchWarning + std::chrono::minutes(10)) {
 		return;
 	}

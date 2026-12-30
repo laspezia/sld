@@ -249,6 +249,8 @@ private:
 
   // BlockchainRules.cpp
   bool checkBlockVersion(const Block& block, const Crypto::Hash& hash) const;
+  // A block of a program that does not know of the fork
+  bool isOfOldRules(const Block& block) const;
   bool checkRootBlockSize(const Block& block, const Crypto::Hash& hash) const;
   bool checkCumulativeBlockSize(const Crypto::Hash& hash, size_t size, uint64_t height) const;
   bool checkTimestamp(const Block& block);

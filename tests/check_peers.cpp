@@ -69,10 +69,10 @@ NodeServer::Limits quick() {
 class Node {
 public:
   Node(uint16_t port, const std::vector<NetworkAddress>& peers = {}, NodeServer::Limits limits = {}, const std::string& bindIp = "127.0.0.1",
-    const std::string& miningAddress = "") :
+    const std::string& miningAddress = "", uint32_t forkHeight = parameters::FORK_HEIGHT_TESTNET) :
     port(port),
     folder(std::filesystem::temp_directory_path() / ("soldo-check-peers-" + std::to_string(port))),
-    currency(CurrencyBuilder(silent).testnet(true).currency()),
+    currency(CurrencyBuilder(silent).testnet(true).forkHeight(forkHeight).currency()),
     core(currency, nullptr, silent),
     protocol(currency, *dispatcher, core, nullptr, silent),
     server(*dispatcher, protocol, silent) {
@@ -461,6 +461,41 @@ TEST("who breaks the rules is not talked to for a while") {
   pause(1600ms);
   Stranger forgiven(node);
   CHECK(forgiven.introduceTo(node));
+}
+
+TEST("an old program after the fork does no harm to a new one at the same address") {
+  constexpr uint32_t FORK = 6;  // the fifth block is the first one of version 4
+  NodeServer::Limits limits;
+  limits.banLoopback = true;
+  Node old(45711, {}, limits, "127.0.0.1", "", 1000);
+  const auto mine = [](Node& node) { return check::mineInThePast(node.core); };
+  while (old.height() < FORK) {
+    CHECK(mine(old));
+  }
+  Node a(45712, {{V4, 45711}}, limits, "127.0.0.1", "", FORK);
+  CHECK(soon([&] { return a.height() == FORK; }));
+  // The first block of the fork, by both rules, while they are connected
+  CHECK(a.server.get_connections_count() == 1);
+  CHECK(mine(old) && mine(old) && mine(old));
+  CHECK(soon([&] { return a.server.get_connections_count() == 0; }));
+  CHECK(mine(a) && a.height() == FORK + 1 && old.height() == FORK + 3);
+
+  // New nodes come from the same address
+  Node b(45713, {{V4, 45712}}, limits, "127.0.0.1", "", FORK);
+  CHECK(soon([&] { return b.height() == a.height(); }));
+  // And an old one does, again and again, with blocks of its own
+  Node visitor(45714, {{V4, 45713}}, {}, "127.0.0.1", "", 1000);
+  CHECK(soon([&] { return visitor.height() == FORK; }));
+  while (visitor.height() < FORK + 5) {
+    CHECK(mine(visitor));
+  }
+  CHECK(soon([&] { return b.server.getOldProgramsCount() == 1; }));
+  pause(3s);
+  CHECK(visitor.height() == FORK + 5 && b.height() == FORK + 1);
+  CHECK(mine(a));
+  CHECK(soon([&] { return b.height() == a.height(); }));
+  Node c(45715, {{V4, 45713}}, limits, "127.0.0.1", "", FORK);
+  CHECK(soon([&] { return c.height() == a.height(); }));
 }
 
 TEST("a silent connection is closed") {

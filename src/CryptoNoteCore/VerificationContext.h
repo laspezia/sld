@@ -27,5 +27,7 @@ namespace CryptoNote
     bool m_switched_to_alt_chain;
     // Together with m_verification_failed: the block may be right, but it is of a branch we cannot go over to. The sender is not to blame.
     bool m_another_branch;
+    // Together with m_another_branch: the sender goes by the rules before the fork, it is an old program
+    bool m_another_rules;
   };
 }

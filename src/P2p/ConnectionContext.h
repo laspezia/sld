@@ -34,6 +34,8 @@ struct CryptoNoteConnectionContext {
   bool m_misbehaved = false;
   // Its chain has parted from ours too long ago. Calling it again and again makes no sense.
   bool m_another_branch = false;
+  // It is an old program that does not know of the fork
+  bool m_another_rules = false;
   uint32_t m_wrong_transactions = 0;
   // Included in the number of peers. Not everybody who comes gets there: a node of another network does not.
   bool m_is_counted = false;
