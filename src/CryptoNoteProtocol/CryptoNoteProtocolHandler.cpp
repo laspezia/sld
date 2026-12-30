@@ -4,6 +4,8 @@
 #include "CryptoNoteProtocolHandler.h"
 
 #include <future>
+#include <iomanip>
+#include <sstream>
 #include <System/Dispatcher.h>
 
 #include "CryptoNoteCore/CryptoNoteBasicImpl.h"
@@ -121,60 +123,29 @@ bool CryptoNoteProtocolHandler::start_sync(CryptoNoteConnectionContext& context)
 }
 // --------------------------------
 void CryptoNoteProtocolHandler::log_connections() {
-	
-	std::stringstream ss;
-	
-    std::cout
-		<< ENDL 
-		<< yellow
-		<< "Connections:" 
-		<< ENDL 
-		<< ENDL; 
-		
-	std::cout 
-		<< white
-		<< "InOut\t"
-		<< "Remote Host\t\t"
-		<< "Peer id\t\t\t"
-		<< "Alive, s\t" 
-		<< "Height\t\t" 
-		<< "State\t\t"
-		//<< "Recv/Sent (inactive, s)\t"
-		<< ENDL
-		<< grey
-		<< ENDL;
+  // The address goes last: its length is anything from 9 to 47 characters, and nothing after it has to be aligned.
+  // With the longest one the line still fits into a console of 120 characters.
+  const auto line = [](const std::string& direction, const std::string& peerId, const std::string& alive, const std::string& height,
+    const std::string& state, const std::string& address) {
+    std::ostringstream s;
+    s << std::left << std::setw(6) << direction << std::setw(21) << peerId << std::setw(10) << alive << std::setw(10) << height
+      << std::setw(25) << state << address;
+    return s.str();
+  };
 
-	m_p2p->for_each_connection([&](const CryptoNoteConnectionContext& cntxt, PeerIdType peer_id) {
-		std::cout 
-			<< (cntxt.m_is_income ? teal : khaki )
-			<< std::string(cntxt.m_is_income ? "[INC]\t" : "[OUT]\t") 
-			<< cntxt.m_remote
-			<< "\t"
-			<< peer_id
-			<< "\t"
-			<< std::to_string(time(NULL) - cntxt.m_started) 
-			<< "\t\t"
-			<< std::to_string(cntxt.m_remote_blockchain_height) 
-			<< "\t\t"
-			<< get_protocol_state_string(cntxt.m_state)
-/*
-<< std::to_string(cntxt.m_recv_cnt) 
-<< "(" 
-<< std::to_string(time(NULL) - cntxt.m_last_recv) 
-<< ")" 
-<< "/" 
-<< std::to_string(cntxt.m_send_cnt) 
-<< "(" 
-<< std::to_string(time(NULL) - cntxt.m_last_send) 
-<< ")"
-*/
-			<< ENDL;
-		
-	});
-	
-    std::cout
-		<< grey
-		<< ENDL; 
+  std::cout << ENDL << yellow << "Connections:" << ENDL << ENDL;
+  std::cout << white << line("InOut", "Peer id", "Alive, s", "Height", "State", "Remote Host") << ENDL << grey << ENDL;
+
+  m_p2p->for_each_connection([&](const CryptoNoteConnectionContext& context, PeerIdType peerId) {
+    std::ostringstream address;
+    address << context.m_remote;
+    std::cout << (context.m_is_income ? teal : khaki)
+      << line(context.m_is_income ? "[INC]" : "[OUT]", std::to_string(peerId), std::to_string(time(nullptr) - context.m_started),
+        std::to_string(context.m_remote_blockchain_height), get_protocol_state_string(context.m_state), address.str())
+      << ENDL;
+  });
+
+  std::cout << grey << ENDL;
 }
 // --------------------------------
 uint32_t CryptoNoteProtocolHandler::get_current_blockchain_height() {
