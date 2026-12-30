@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 $version = [regex]::Match((Get-Content "$root\src\version.h.in" -Raw), 'PROJECT_VERSION_BUILD_NO "(\d+)"').Groups[1].Value
-$programs = 'sldd', 'sldw', 'sldp', 'sldm'
+$programs = 'sldd', 'sldw', 'sldm'
 $texts = 'README.md', 'ReleaseNotes.txt', 'COPYING'
 $licenses = 'argon2', 'leveldb', 'miniupnpc'
 $Out = (New-Item -ItemType Directory -Force $Out).FullName

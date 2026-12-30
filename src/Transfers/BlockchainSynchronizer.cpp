@@ -5,6 +5,7 @@
 
 #include "BlockchainSynchronizer.h"
 
+#include <chrono>
 #include <functional>
 #include <iostream>
 #include <sstream>
@@ -16,6 +17,11 @@
 using namespace Crypto;
 
 namespace {
+
+// After an error of the node, or of ours
+constexpr std::chrono::seconds TRY_AGAIN_AFTER(3);
+// While an answer is awaited
+constexpr std::chrono::milliseconds LOOK_AROUND_EVERY(20);
 
 inline std::vector<uint8_t> stringToVector(const std::string& s) {
   std::vector<uint8_t> vec(
@@ -79,7 +85,8 @@ BlockHistory BlockchainSynchronizer::getConsumerKnownBlocks(IBlockchainConsumer&
 std::future<std::error_code> BlockchainSynchronizer::addUnconfirmedTransaction(const ITransactionReader& transaction) {
   std::unique_lock<std::mutex> lock(m_stateMutex);
 
-  if (m_currentState == State::stopped || m_futureState == State::stopped) {
+  // Right after the start the thread has not got to work yet, but it will: it does what is asked here before anything else
+  if (m_futureState == State::stopped) {
     throw std::runtime_error("Can't add transaction, because BlockchainSynchronizer is stopped");
   }
 
@@ -94,7 +101,7 @@ std::future<std::error_code> BlockchainSynchronizer::addUnconfirmedTransaction(c
 std::future<void> BlockchainSynchronizer::removeUnconfirmedTransaction(const Crypto::Hash& transactionHash) {
   std::unique_lock<std::mutex> lock(m_stateMutex);
 
-  if (m_currentState == State::stopped || m_futureState == State::stopped) {
+  if (m_futureState == State::stopped) {
     throw std::runtime_error("Can't remove transaction, because BlockchainSynchronizer is stopped");
   }
 
@@ -217,12 +224,17 @@ void BlockchainSynchronizer::actualizeFutureState() {
     lk.unlock();
     startPoolSync();
     break;
-  case State::idle:
-    m_hasWork.wait(lk, [this] {
-      return m_futureState != State::idle || !m_removeTransactionTasks.empty() || !m_addTransactionTasks.empty();
-    });
+  case State::idle: {
+    const auto hasWork = [this] { return m_futureState != State::idle || !m_removeTransactionTasks.empty() || !m_addTransactionTasks.empty(); };
+    if (!m_hasFailed) {
+      m_hasWork.wait(lk, hasWork);
+    } else if (!m_hasWork.wait_for(lk, TRY_AGAIN_AFTER, hasWork)) {
+      // Otherwise it would stand still till the next block, and the balance would look complete meanwhile
+      m_futureState = State::blockchainSync;
+    }
     lk.unlock();
     break;
+  }
   default:
     break;
   }
@@ -243,7 +255,7 @@ void BlockchainSynchronizer::workingProcedure() {
   while (!checkIfShouldStop()) {
     actualizeFutureState();
   }
-  forgetQueryAhead();
+  m_queryAhead.reset();
 
   actualizeFutureState();
 }
@@ -333,28 +345,26 @@ BlockchainSynchronizer::GetBlocksRequest BlockchainSynchronizer::getCommonHistor
   return request;
 }
 
-std::unique_ptr<BlockchainSynchronizer::BlocksQuery> BlockchainSynchronizer::askForBlocks(GetBlocksRequest&& request) {
-  auto query = std::make_unique<BlocksQuery>();
-  BlocksQuery* const place = query.get();
-  m_node.queryBlocks(std::move(request.knownBlocks), request.syncStart.timestamp, place->response.newBlocks, place->response.startHeight,
-    [place](std::error_code ec) {
-      // The query may be gone as soon as the result is known
-      auto promise = std::move(place->promise);
-      promise.set_value(ec);
-    });
+std::shared_ptr<BlockchainSynchronizer::BlocksQuery> BlockchainSynchronizer::askForBlocks(GetBlocksRequest&& request) {
+  const auto query = std::make_shared<BlocksQuery>();
+  m_node.queryBlocks(std::move(request.knownBlocks), request.syncStart.timestamp, query->response.newBlocks, query->response.startHeight,
+    [query](std::error_code ec) { query->promise.set_value(ec); });
   return query;
 }
 
-void BlockchainSynchronizer::forgetQueryAhead() {
-  if (m_queryAhead) {
-    m_queryAhead->answer.wait();
-    m_queryAhead.reset();
+std::error_code BlockchainSynchronizer::waitFor(std::future<std::error_code>& answer) const {
+  while (answer.wait_for(LOOK_AROUND_EVERY) != std::future_status::ready) {
+    if (checkIfShouldStop()) {
+      return std::make_error_code(std::errc::interrupted);
+    }
   }
+  return answer.get();
 }
 
 void BlockchainSynchronizer::startBlockchainSync() {
+  m_hasFailed = false;
   try {
-    std::unique_ptr<BlocksQuery> query = std::move(m_queryAhead);
+    std::shared_ptr<BlocksQuery> query = std::move(m_queryAhead);
     if (!query) {
       GetBlocksRequest request = getCommonHistory();
       if (request.knownBlocks.empty()) {
@@ -363,8 +373,9 @@ void BlockchainSynchronizer::startBlockchainSync() {
       query = askForBlocks(std::move(request));
     }
 
-    const std::error_code ec = query->answer.get();
+    const std::error_code ec = waitFor(query->answer);
     if (ec) {
+      m_hasFailed = true;
       setFutureStateIf(State::idle, [this] { return m_futureState != State::stopped; });
       m_observerManager.notify(&IBlockchainSynchronizerObserver::synchronizationCompleted, ec);
       return;
@@ -377,10 +388,11 @@ void BlockchainSynchronizer::startBlockchainSync() {
       m_queryAhead = askForBlocks(std::move(request));
     }
     if (!processBlocks(query->response)) {
-      forgetQueryAhead();
+      m_queryAhead.reset();
     }
   } catch (const std::exception&) {
-    forgetQueryAhead();
+    m_hasFailed = true;
+    m_queryAhead.reset();
     setFutureStateIf(State::idle,  [this] { return m_futureState != State::stopped; });
     m_observerManager.notify(&IBlockchainSynchronizerObserver::synchronizationCompleted, std::make_error_code(std::errc::invalid_argument));
   }
@@ -408,6 +420,7 @@ bool BlockchainSynchronizer::processBlocks(GetBlocksResponse& response) {
           completeBlock.transactions.push_back(createTransactionPrefix(txShortInfo.txPrefix, reinterpret_cast<const Hash&>(txShortInfo.txId)));
         }
       } catch (std::exception&) {
+        m_hasFailed = true;
         setFutureStateIf(State::idle, [this] { return m_futureState != State::stopped; });
         m_observerManager.notify(&IBlockchainSynchronizerObserver::synchronizationCompleted, std::make_error_code(std::errc::invalid_argument));
         return false;
@@ -427,6 +440,7 @@ bool BlockchainSynchronizer::processBlocks(GetBlocksResponse& response) {
 
     switch (result) {
     case UpdateConsumersResult::errorOccurred:
+      m_hasFailed = true;
       if (setFutureStateIf(State::idle, [this] { return m_futureState != State::stopped; })) {
         m_observerManager.notify(&IBlockchainSynchronizerObserver::synchronizationCompleted, std::make_error_code(std::errc::invalid_argument));
       }
@@ -542,21 +556,14 @@ void BlockchainSynchronizer::startPoolSync() {
 }
 
 std::error_code BlockchainSynchronizer::getPoolSymmetricDifferenceSync(GetPoolRequest&& request, GetPoolResponse& response) {
-  auto promise = std::promise<std::error_code>();
-  auto future = promise.get_future();
-
-  m_node.getPoolSymmetricDifference(
-    std::move(request.knownTxIds),
-    std::move(request.lastKnownBlock),
-    response.isLastKnownBlockActual,
-    response.newTxs,
-    response.deletedTxIds,
-    [&promise](std::error_code ec) {
-      auto detachedPromise = std::move(promise);
-      detachedPromise.set_value(ec);
-    });
-
-  return future.get();
+  const auto query = std::make_shared<PoolQuery>();
+  m_node.getPoolSymmetricDifference(std::move(request.knownTxIds), std::move(request.lastKnownBlock), query->response.isLastKnownBlockActual,
+    query->response.newTxs, query->response.deletedTxIds, [query](std::error_code ec) { query->promise.set_value(ec); });
+  const std::error_code ec = waitFor(query->answer);
+  if (!ec) {
+    response = std::move(query->response);
+  }
+  return ec;
 }
 
 std::error_code BlockchainSynchronizer::processPoolTxs(GetPoolResponse& response) {

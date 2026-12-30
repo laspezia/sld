@@ -135,6 +135,23 @@ TEST("mistakes in options are noticed") {
   REQUIRE(options.refuses({}, "port"));
 }
 
+TEST("a new option does not spoil the abbreviations people have in their scripts") {
+  po::options_description options;
+  options.add_options()("wallet-file", po::value<std::string>(), "")("wallet-number", po::value<uint32_t>(), "");
+  const char* const words[] = {"program", "--wallet", "w"};
+  CHECK(check::throws([&] { po::command_line_parser(3, words).options(options).run(); }));
+  po::options_description all;
+  all.add(options);
+  all.onlyInFull({"wallet-number"});
+  po::variables_map given;
+  po::store(po::command_line_parser(3, words).options(all).run(), given);
+  CHECK(given["wallet-file"].as<std::string>() == "w" && given.count("wallet-number") == 0);
+  const char* const inFull[] = {"program", "--wallet-number", "2"};
+  po::variables_map other;
+  po::store(po::command_line_parser(3, inFull).options(all).run(), other);
+  CHECK(other["wallet-number"].as<uint32_t>() == 2);
+}
+
 TEST("the command line is stronger than the file, lists add up") {
   const Options options;
   const std::string file = "\xEF\xBB\xBF# a comment\r\n\r\n port = 7 # the rest\r\nfolder=C:\\my files\r\nnode=b\nnode=c\nquiet=1\n";

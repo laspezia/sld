@@ -14,6 +14,7 @@
 #include <sstream>
 #include <iosfwd>
 #include <iostream>
+#include "Common/ConsoleTools.h"
 /*
 enum colors_enum
 {

@@ -63,7 +63,7 @@ private:
     std::vector<Crypto::Hash> knownBlocks;
   };
 
-  // A question on its way. The node writes the answer right here, so it has to live until the answer comes.
+  // A question on its way. The node writes the answer right here, so whoever is waiting for it may leave, but the question lives until the answer comes
   struct BlocksQuery {
     GetBlocksResponse response;
     std::promise<std::error_code> promise;
@@ -74,6 +74,12 @@ private:
     bool isLastKnownBlockActual;
     std::vector<std::unique_ptr<ITransactionReader>> newTxs;
     std::vector<Crypto::Hash> deletedTxIds;
+  };
+
+  struct PoolQuery {
+    GetPoolResponse response{};
+    std::promise<std::error_code> promise;
+    std::future<std::error_code> answer = promise.get_future();
   };
 
   struct GetPoolRequest {
@@ -97,8 +103,9 @@ private:
   //void startSync();
   void startPoolSync();
   void startBlockchainSync();
-  std::unique_ptr<BlocksQuery> askForBlocks(GetBlocksRequest&& request);
-  void forgetQueryAhead();
+  std::shared_ptr<BlocksQuery> askForBlocks(GetBlocksRequest&& request);
+  // "interrupted" if we are being stopped: a node may be silent for a long time, and the wallet cannot be saved until we have stopped
+  std::error_code waitFor(std::future<std::error_code>& answer) const;
 
   // Whether there have been new blocks and everything is right
   bool processBlocks(GetBlocksResponse& response);
@@ -132,9 +139,11 @@ private:
 
   State m_currentState;
   State m_futureState;
+  // Only for the working thread: the last reading has ended with an error, the chain is not read to its end
+  bool m_hasFailed = false;
   std::unique_ptr<std::thread> workingThread;
   // While one portion of blocks is being looked through, the next one is on its way
-  std::unique_ptr<BlocksQuery> m_queryAhead;
+  std::shared_ptr<BlocksQuery> m_queryAhead;
   std::list<std::pair<const ITransactionReader*, std::promise<std::error_code>>> m_addTransactionTasks;
   std::list<std::pair<const Crypto::Hash*, std::promise<void>>> m_removeTransactionTasks;
 

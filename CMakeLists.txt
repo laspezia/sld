@@ -6,7 +6,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Debug, RelWithDebInfo or Release" FORCE)
 endif()
 
-option(SOLDO_WALLETS "Build wallets, payment gate and miner" ON)
+option(SOLDO_WALLETS "Build the wallet and the miner" ON)
 option(SOLDO_TESTS "Build tests" ON)
 option(SOLDO_STATIC "Link the runtime statically" ${MSVC})
 # "native" binaries do not start on older processors, so it is never the default.

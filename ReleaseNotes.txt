@@ -1,4 +1,29 @@
 Fluorine version:
+ Build #787
+  - IMPORTANT: one wallet instead of three. sldw does what sldwhd and sldp did and opens their files, those two are gone;
+  - IMPORTANT, wallet: the file has a new format, older programs do not open it. A copy is made at the first opening, <file>.before-787;
+  - IMPORTANT, wallet: *.backup.txt with the password and the keys in plain text is not written any more, only with --save-keys-backup. If you have
+    such files from before, print them and erase them;
+  - wallet: the seed has 25 words, the last one is a check: a wrong word is noticed and named. 24 words of older programs are taken too;
+  - wallet: a person at the keyboard is asked before money goes: transfer shows to whom, how much and with what fee, and waits for a yes and the password;
+  - scripts for the old sldw go on working, nothing is asked of them: commands in the command line together with --password, commands from a file, and the
+    JSON-RPC methods transfer, getbalance, get_transfers and others. See "Scripts" in README.md;
+  - wallet: many addresses in one file, all of them come back by the seed; many wallets from one seed, --wallet-number;
+  - wallet: optimize joins small coins into big ones for nothing;
+  - wallet: contacts, names of addresses, history as a table (csv), a wallet that only looks (--view-only);
+  - wallet: hardware_key locks the file with Trezor or another FIDO2 key besides the password, Windows 11;
+  - wallet: guessing the password of a stolen file is much more expensive than before;
+  - wallet: a wallet with thousands of payments opens and answers many times faster, reset keeps the comments;
+  - IMPORTANT, for shops: a new block was counted a moment before the payments in it were known. A shop that asked right then could miss them;
+  - wallet: after a failure of the node it goes on reading the chain by itself, it used to stand still till the next block;
+  - wallet: a payment made right after a new address or a saving could be refused for no reason;
+  - wallet: if the connection breaks off in the middle of a payment, it says that the payment may have gone out, and not that nothing was sent;
+  - wallet: it is saved and leaves at once even if the node is silent, it used to wait up to 5 seconds. When its window is closed it saves itself first;
+  - wallet: one file cannot be open in two programs, they wiped out the work of each other;
+  - wallet: "-ttl" is in minutes as it was promised, it was in seconds;
+  - for shops: sldw --rpc-bind-port takes the place of sldp. The method names are the same, without a password only programs of this computer are served, comments are in the answers, addresses
+    come from the seed, "optimize" and "validateAddress" are new, a mistyped parameter is an error. See doc/payments-quick-start.md;
+  - for shops: sldw service install, the wallet as a Windows service with the passwords hidden;
  Build #786
   - IMPORTANT, daemon: two more holes are closed. A block with an honest proof of work and something wrong inside could stop a node:
       one kind of a wrong payment to the miner brought the program down;

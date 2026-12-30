@@ -6,7 +6,7 @@
 #include "Common/HashCombine.h"
 #include "TransfersContainer.h"
 #include "ITransfersSynchronizer.h"
-#include "IWalletLegacy.h"
+#include "IWallet.h"
 #include "Common/StdInputStream.h"
 #include "Common/StdOutputStream.h"
 #include "CryptoNoteCore/CryptoNoteFormatUtils.h"
@@ -208,7 +208,7 @@ bool TransfersContainer::addTransaction(const TransactionBlockInfo& block, const
     addTransaction(block, tx, std::move(messages));
   }
 
-  if (block.height != WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT) {
+  if (block.height != WALLET_UNCONFIRMED_TRANSACTION_HEIGHT) {
     auto finishedJobs = doAdvanceHeight(block.height);
 
     if (unlockingTransfers != nullptr) {
@@ -253,7 +253,7 @@ bool TransfersContainer::addTransactionOutputs(const TransactionBlockInfo& block
   bool outputsAdded = false;
 
   auto txHash = tx.getTransactionHash();
-  bool transactionIsUnconfimed = (block.height == WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT);
+  bool transactionIsUnconfimed = (block.height == WALLET_UNCONFIRMED_TRANSACTION_HEIGHT);
   for (const auto& transfer : transfers) {
     assert(transfer.outputInTransaction < tx.getOutputCount());
     assert(transfer.type == tx.getOutputType(transfer.outputInTransaction));
@@ -382,7 +382,7 @@ bool TransfersContainer::deleteUnconfirmedTransaction(const Crypto::Hash& transa
   auto it = m_transactions.find(transactionHash);
   if (it == m_transactions.end()) {
     return false;
-  } else if (it->blockHeight != WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT) {
+  } else if (it->blockHeight != WALLET_UNCONFIRMED_TRANSACTION_HEIGHT) {
     return false;
   } else {
     deleteTransactionTransfers(it->transactionHash);
@@ -393,8 +393,8 @@ bool TransfersContainer::deleteUnconfirmedTransaction(const Crypto::Hash& transa
 
 bool TransfersContainer::markTransactionConfirmed(const TransactionBlockInfo& block, const Crypto::Hash& transactionHash,
                                                   const std::vector<uint32_t>& globalIndices) {
-  if (block.height == WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT) {
-    throw std::invalid_argument("Block height equals WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT");
+  if (block.height == WALLET_UNCONFIRMED_TRANSACTION_HEIGHT) {
+    throw std::invalid_argument("Block height equals WALLET_UNCONFIRMED_TRANSACTION_HEIGHT");
   }
 
   std::unique_lock<std::mutex> lock(m_mutex);
@@ -404,7 +404,7 @@ bool TransfersContainer::markTransactionConfirmed(const TransactionBlockInfo& bl
     return false;
   }
 
-  if (transactionIt->blockHeight != WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT) {
+  if (transactionIt->blockHeight != WALLET_UNCONFIRMED_TRANSACTION_HEIGHT) {
     return false;
   }
 
@@ -416,7 +416,7 @@ bool TransfersContainer::markTransactionConfirmed(const TransactionBlockInfo& bl
   auto availableRange = m_unconfirmedTransfers.get<ContainingTransactionIndex>().equal_range(transactionHash);
   for (auto transferIt = availableRange.first; transferIt != availableRange.second; ) {
     auto transfer = *transferIt;
-    assert(transfer.blockHeight == WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT);
+    assert(transfer.blockHeight == WALLET_UNCONFIRMED_TRANSACTION_HEIGHT);
     assert(transfer.globalOutputIndex == UNCONFIRMED_TRANSACTION_GLOBAL_OUTPUT_INDEX);
     if (transfer.outputInTransaction >= globalIndices.size()) {
       throw std::invalid_argument("Not enough elements in globalIndices");
@@ -452,7 +452,7 @@ bool TransfersContainer::markTransactionConfirmed(const TransactionBlockInfo& bl
   auto spentRange = spendingTransactionIndex.equal_range(transactionHash);
   for (auto transferIt = spentRange.first; transferIt != spentRange.second; ++transferIt) {
     auto transfer = *transferIt;
-    assert(transfer.spendingBlock.height == WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT);
+    assert(transfer.spendingBlock.height == WALLET_UNCONFIRMED_TRANSACTION_HEIGHT);
 
     transfer.spendingBlock = block;
     spendingTransactionIndex.replace(transferIt, transfer);
@@ -468,7 +468,7 @@ void TransfersContainer::deleteTransactionTransfers(const Crypto::Hash& transact
   auto& spendingTransactionIndex = m_spentTransfers.get<SpendingTransactionIndex>();
   auto spentTransfersRange = spendingTransactionIndex.equal_range(transactionHash);
   for (auto it = spentTransfersRange.first; it != spentTransfersRange.second;) {
-    assert(it->blockHeight != WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT);
+    assert(it->blockHeight != WALLET_UNCONFIRMED_TRANSACTION_HEIGHT);
     assert(it->globalOutputIndex != UNCONFIRMED_TRANSACTION_GLOBAL_OUTPUT_INDEX);
 
     const TransactionOutputInformationEx& unspendingTransfer = static_cast<const TransactionOutputInformationEx&>(*it);
@@ -514,7 +514,7 @@ void TransfersContainer::deleteTransactionTransfers(const Crypto::Hash& transact
  */
 void TransfersContainer::copyToSpent(const TransactionBlockInfo& block, const ITransactionReader& tx, size_t inputIndex,
                                      const TransactionOutputInformationEx& output) {
-  assert(output.blockHeight != WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT);
+  assert(output.blockHeight != WALLET_UNCONFIRMED_TRANSACTION_HEIGHT);
   assert(output.globalOutputIndex != UNCONFIRMED_TRANSACTION_GLOBAL_OUTPUT_INDEX);
 
   SpentTransactionOutput spentOutput;
@@ -528,8 +528,8 @@ void TransfersContainer::copyToSpent(const TransactionBlockInfo& block, const IT
 }
 
 void TransfersContainer::detach(uint32_t height, std::vector<Crypto::Hash>& deletedTransactions, std::vector<TransactionOutputInformation>& lockedTransfers) {
-  // This method expects that WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT is a big positive number
-  assert(height < WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT);
+  // This method expects that WALLET_UNCONFIRMED_TRANSACTION_HEIGHT is a big positive number
+  assert(height < WALLET_UNCONFIRMED_TRANSACTION_HEIGHT);
 
   std::lock_guard<std::mutex> lk(m_mutex);
 
@@ -540,7 +540,7 @@ void TransfersContainer::detach(uint32_t height, std::vector<Crypto::Hash>& dele
     --it;
 
     bool doDelete = false;
-    if (it->blockHeight == WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT) {
+    if (it->blockHeight == WALLET_UNCONFIRMED_TRANSACTION_HEIGHT) {
       auto range = spendingTransactionIndex.equal_range(it->transactionHash);
       for (auto spentTransferIt = range.first; spentTransferIt != range.second; ++spentTransferIt) {
         if (spentTransferIt->blockHeight >= height) {
@@ -699,7 +699,7 @@ bool TransfersContainer::getTransactionInformation(const Crypto::Hash& transacti
     // burns his money, but the receiver must not credit him for it.
     *amountOut = 0;
 
-    if (info.blockHeight == WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT) {
+    if (info.blockHeight == WALLET_UNCONFIRMED_TRANSACTION_HEIGHT) {
       auto unconfirmedOutputsRange = m_unconfirmedTransfers.get<ContainingTransactionIndex>().equal_range(transactionHash);
       for (auto it = unconfirmedOutputsRange.first; it != unconfirmedOutputsRange.second; ++it) {
         *amountOut += it->visible ? it->amount : 0;
@@ -785,7 +785,7 @@ void TransfersContainer::getUnconfirmedTransactions(std::vector<Crypto::Hash>& t
   std::lock_guard<std::mutex> lk(m_mutex);
   transactions.clear();
   for (auto& element : m_transactions) {
-    if (element.blockHeight == WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT) {
+    if (element.blockHeight == WALLET_UNCONFIRMED_TRANSACTION_HEIGHT) {
       transactions.push_back(*reinterpret_cast<const Crypto::Hash*>(&element.transactionHash));
     }
   }
@@ -947,7 +947,7 @@ uint32_t TransfersContainer::spendableAge(uint32_t blockHeight) const {
 
 bool TransfersContainer::isIncluded(const TransactionOutputInformationEx& info, uint32_t flags) const {
   uint32_t state;
-  if (info.blockHeight == WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT || !isSpendTimeUnlocked(info)) {
+  if (info.blockHeight == WALLET_UNCONFIRMED_TRANSACTION_HEIGHT || !isSpendTimeUnlocked(info)) {
     state = IncludeStateLocked;
   } else if (m_currentHeight < info.blockHeight + spendableAge(info.blockHeight)) {
     state = IncludeStateSoftLocked;

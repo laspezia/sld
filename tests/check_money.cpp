@@ -1,5 +1,5 @@
 // Money on a chain of our own: payments, double spends, roll backs, going over to another branch.
-#include "check_coins.h"
+#include "check_wallets.h"
 
 #include <atomic>
 #include <chrono>
@@ -8,12 +8,7 @@
 #include <sstream>
 #include <thread>
 
-#include "InProcessNode/InProcessNode.h"
-#include "PaymentGate/WalletService.h"
-#include "System/Dispatcher.h"
-#include "System/Timer.h"
 #include "Wallet/WalletGreen.h"
-#include "WalletLegacy/WalletLegacy.h"
 
 using namespace CryptoNote;
 using namespace std::chrono_literals;
@@ -388,36 +383,6 @@ TEST("the money is the same after a restart and for a node that starts from noth
   }
 }
 
-namespace {
-
-// The node is always ready
-class Ready : public ICryptoNoteProtocolQuery {
-public:
-  explicit Ready(Node& node) : m_node(node) {}
-  bool addObserver(ICryptoNoteProtocolObserver*) override { return true; }
-  bool removeObserver(ICryptoNoteProtocolObserver*) override { return true; }
-  uint32_t getObservedHeight() const override { return m_node.height(); }
-  size_t getPeerCount() const override { return 1; }
-  bool isSynchronized() const override { return true; }
-
-private:
-  Node& m_node;
-};
-
-template <typename Condition>
-bool wait(Condition condition, std::chrono::seconds limit = 20s) {
-  const auto end = std::chrono::steady_clock::now() + limit;
-  while (std::chrono::steady_clock::now() < end) {
-    if (condition()) {
-      return true;
-    }
-    std::this_thread::sleep_for(20ms);
-  }
-  return false;
-}
-
-}  // namespace
-
 TEST("the first block goes to the one who mines now, not to the one before") {
   // After the fork the difficulty of quick blocks grows slowly
   Node node("miner", true, 2);
@@ -442,53 +407,54 @@ TEST("wallets send and receive") {
   Node node("wallets");
   Ready ready(node);
   InProcessNode proxy(*node.node, ready);
-  std::promise<std::error_code> started;
-  proxy.init([&](std::error_code result) { started.set_value(result); });
-  require(!started.get_future().get(), "the node answers wallets");
-
+  start(proxy);
+  System::Dispatcher dispatcher;
   const AccountKeys aliceKeys = newAccount();
   const AccountKeys bobKeys = newAccount();
-  WalletLegacy alice(node.currency, proxy);
-  WalletLegacy bob(node.currency, proxy);
-  alice.initWithKeys(aliceKeys, "a");
-  bob.initWithKeys(bobKeys, "b");
+  WalletGreen alice(dispatcher, node.currency, proxy);
+  WalletGreen bob(dispatcher, node.currency, proxy);
+  alice.initializeWithViewKey(aliceKeys.viewSecretKey, "a");
+  bob.initializeWithViewKey(bobKeys.viewSecretKey, "b");
+  const std::string aliceAddress = alice.createAddress_WG(aliceKeys.spendSecretKey);
+  const std::string bobAddress = bob.createAddress_WG(bobKeys.spendSecretKey);
+  const auto all = [](const WalletGreen& wallet) { return wallet.getActualBalance() + wallet.getPendingBalance(); };
 
   const Coin part = enrich(node, aliceKeys)[0];
-  const uint64_t all = part.amount * PARTS + node.received(aliceKeys, 2, 3);
-  CHECK(wait([&] { return alice.actualBalance() + alice.pendingBalance() == all && alice.actualBalance() == part.amount * PARTS; }));
+  const uint64_t money = part.amount * PARTS + node.received(aliceKeys, 2, 3);
+  CHECK(settle(dispatcher, [&] { return all(alice) == money && alice.getActualBalance() == part.amount * PARTS; }));
 
-  const uint64_t asked = 10000000;
   constexpr uint64_t SMALL = 1234;
-  const uint64_t amount = alice.actualBalance() / 2 + SMALL;
+  const uint64_t asked = 10000000;
+  TransactionParameters payment;
+  payment.destinations = {{bobAddress, alice.getActualBalance() / 2 + SMALL}};
+  payment.fee = asked;
+  payment.mixIn = 2;
+  payment.changeDestination = aliceAddress;
+  const uint64_t amount = payment.destinations[0].amount;
   // The change ends with less than a coin may be, that goes to the miner, and the wallet has to say so
   const uint64_t fee = asked + parameters::DEFAULT_DUST_THRESHOLD - SMALL;
-  WalletLegacyTransfer transfer{bob.getAddress(), static_cast<int64_t>(amount)};
-  const TransactionId id = alice.sendTransaction(transfer, asked, "", 2);
-  CHECK(id != WALLET_LEGACY_INVALID_TRANSACTION_ID);
-  CHECK(wait([&] { return node.pool() == 1; }));
-  CHECK(wait([&] { return bob.pendingBalance() == amount; }));
+  const size_t id = alice.transfer(payment);
+  CHECK(settle(dispatcher, [&] { return node.pool() == 1 && bob.getPendingBalance() == amount; }));
 
-  const auto sent = [&] {
-    WalletLegacyTransaction info;
-    alice.getTransaction(id, info);
-    return std::make_pair(info.totalAmount, info.fee);
-  };
-  CHECK(sent() == std::make_pair(-static_cast<int64_t>(amount + fee), fee));
-  CHECK(alice.actualBalance() + alice.pendingBalance() == all - amount - fee);
+  const auto sent = [&] { return std::make_pair(alice.getTransaction(id).totalAmount, alice.getTransaction(id).fee); };
+  const auto expected = std::make_pair(-static_cast<int64_t>(amount + fee), fee);
+  CHECK(sent() == expected);
+  CHECK(all(alice) == money - amount - fee);
 
   node.mine(bobKeys.address, UNLOCK + 1);
   const uint64_t mined = node.received(bobKeys) - amount;
-  CHECK(wait([&] { return sent() == std::make_pair(-static_cast<int64_t>(amount + fee), fee); }));
-  CHECK(wait([&] { return bob.actualBalance() + bob.pendingBalance() == amount + mined; }));
-  CHECK(wait([&] { return alice.actualBalance() + alice.pendingBalance() == all - amount - fee; }));
+  CHECK(settle(dispatcher, [&] { return sent() == expected && all(bob) == amount + mined && all(alice) == money - amount - fee; }));
 
   // And back, everything there is
-  CHECK(wait([&] { return bob.actualBalance() >= amount; }));
-  const uint64_t back = bob.actualBalance() - fee;
-  bob.sendTransaction(WalletLegacyTransfer{alice.getAddress(), static_cast<int64_t>(back)}, fee, "", 0);
-  CHECK(wait([&] { return node.pool() == 1; }));
+  CHECK(settle(dispatcher, [&] { return bob.getActualBalance() >= amount; }));
+  TransactionParameters back;
+  back.destinations = {{aliceAddress, bob.getActualBalance() - fee}};
+  back.fee = fee;
+  back.changeDestination = bobAddress;
+  bob.transfer(back);
+  CHECK(settle(dispatcher, [&] { return node.pool() == 1; }));
   node.mine(bobKeys.address, 1);
-  CHECK(wait([&] { return alice.actualBalance() + alice.pendingBalance() == all - amount - fee + back; }));
+  CHECK(settle(dispatcher, [&] { return all(alice) == money - amount - fee + back.destinations[0].amount; }));
 
   alice.shutdown();
   bob.shutdown();
@@ -653,14 +619,16 @@ TEST("a wallet stands the answers of a lying node and gets its money from an hon
   proxy.init([&](std::error_code result) { started.set_value(result); });
   require(!started.get_future().get(), "the node answers wallets");
   const AccountKeys owner = newAccount();
-  WalletLegacy wallet(node.currency, proxy);
-  wallet.initWithKeys(owner, "w");
+  System::Dispatcher dispatcher;
+  WalletGreen wallet(dispatcher, node.currency, proxy);
+  wallet.initializeWithViewKey(owner.viewSecretKey, "w");
+  wallet.createAddress_WG(owner.spendSecretKey);
   node.mine(owner.address, 2);
-  CHECK(wait([&] { return proxy.lies > 0; }));
-  CHECK(wallet.actualBalance() + wallet.pendingBalance() == 0);
+  CHECK(settle(dispatcher, [&] { return proxy.lies > 0; }));
+  CHECK(wallet.getActualBalance() + wallet.getPendingBalance() == 0);
   proxy.isLying = false;
   node.mine(owner.address);
-  CHECK(wait([&] { return wallet.actualBalance() + wallet.pendingBalance() == node.received(owner); }));
+  CHECK(settle(dispatcher, [&] { return wallet.getActualBalance() + wallet.getPendingBalance() == node.received(owner); }));
   wallet.shutdown();
   proxy.shutdown();
 }
@@ -670,157 +638,54 @@ TEST("payments sent to one and the same key are one payment") {
   Node node("twins");
   Ready ready(node);
   InProcessNode proxy(*node.node, ready);
-  std::promise<std::error_code> started;
-  proxy.init([&](std::error_code result) { started.set_value(result); });
-  require(!started.get_future().get(), "the node answers wallets");
-
+  start(proxy);
   System::Dispatcher dispatcher;
-  const auto settle = [&](auto condition) {
-    return wait([&] {
-      System::Timer(dispatcher).sleep(20ms);
-      return condition();
-    });
-  };
   const AccountKeys shop = newAccount();
   const AccountKeys thief = newAccount();
   const std::vector<Coin> coins = enrich(node, thief);
   const uint64_t amount = coins[0].amount - node.currency.minimumFee();
-  WalletLegacy ordinary(node.currency, proxy);
-  ordinary.initWithKeys(shop, "o");
-  WalletGreen container(dispatcher, node.currency, proxy);
-  container.initializeWithViewKey(shop.viewSecretKey, "c");
-  const std::string address = container.createAddress_WG(shop.spendSecretKey);
+  WalletGreen wallet(dispatcher, node.currency, proxy);
+  wallet.initializeWithViewKey(shop.viewSecretKey, "c");
+  const std::string address = wallet.createAddress_WG(shop.spendSecretKey);
 
   const Transaction payment = pay(thief, coins[0], shop.address, node.currency.minimumFee());
   const Transaction second = twin(payment, thief, coins[1]);
   const Transaction third = twin(payment, thief, coins[2]);
-  const auto amounts = [&](const Transaction& tx) {
+  const auto amountOf = [&](const Transaction& tx) -> int64_t {
     const Crypto::Hash hash = getObjectHash(tx);
-    int64_t inOrdinary = -1;
-    for (size_t i = 0; i < ordinary.getTransactionCount(); ++i) {
-      WalletLegacyTransaction info;
-      if (ordinary.getTransaction(i, info) && info.hash == hash) {
-        inOrdinary = info.totalAmount;
+    for (size_t i = 0; i < wallet.getTransactionCount(); ++i) {
+      if (wallet.getTransaction(i).hash == hash) {
+        return wallet.getTransaction(i).totalAmount;
       }
     }
-    int64_t inContainer = -1;
-    for (size_t i = 0; i < container.getTransactionCount(); ++i) {
-      if (container.getTransaction(i).hash == hash) {
-        inContainer = container.getTransaction(i).totalAmount;
-      }
-    }
-    return std::make_pair(inOrdinary, inContainer);
+    return -1;
   };
-  const auto are = [](int64_t value) { return std::make_pair(value, value); };
   const int64_t whole = static_cast<int64_t>(amount);
 
   // The second one waits in the pool while the first one is already in a block
   CHECK(node.send(payment).m_added_to_pool);
   node.mine(thief.address);
-  CHECK(settle([&] { return amounts(payment) == are(whole); }));
+  CHECK(settle(dispatcher, [&] { return amountOf(payment) == whole; }));
   CHECK(node.send(second).m_added_to_pool);
-  CHECK(settle([&] { return amounts(second) == are(0); }));
+  CHECK(settle(dispatcher, [&] { return amountOf(second) == 0; }));
   node.mine(thief.address);
   CHECK(node.send(third).m_added_to_pool);
   node.mine(thief.address, UNLOCK);
-  CHECK(settle([&] { return container.getActualBalance() == amount && ordinary.actualBalance() == amount; }));
-  CHECK(container.getPendingBalance() == 0 && ordinary.pendingBalance() == 0);
-  CHECK(settle([&] { return amounts(third) == are(0); }));
-  CHECK(amounts(payment) == are(whole) && amounts(second) == are(0));
+  CHECK(settle(dispatcher, [&] { return wallet.getActualBalance() == amount; }));
+  CHECK(wallet.getPendingBalance() == 0);
+  CHECK(settle(dispatcher, [&] { return amountOf(third) == 0; }));
+  CHECK(amountOf(payment) == whole && amountOf(second) == 0);
 
   // And the coin can be spent
-  WalletLegacyTransfer transfer{node.currency.accountAddressAsString(thief.address), whole / 2};
-  ordinary.sendTransaction(transfer, 10000000, "", 0);
-  CHECK(settle([&] { return node.pool() == 1; }));
+  TransactionParameters transfer;
+  transfer.destinations = {{node.currency.accountAddressAsString(thief.address), amount / 2}};
+  transfer.fee = 10000000;
+  transfer.changeDestination = address;
+  wallet.transfer(transfer);
+  CHECK(settle(dispatcher, [&] { return node.pool() == 1; }));
 
-  container.shutdown();
-  ordinary.shutdown();
+  wallet.shutdown();
   proxy.shutdown();
-}
-
-TEST("the service writes a new address to the disk before it tells it, and keeps the old container") {
-  Node node("service");
-  Ready ready(node);
-  InProcessNode proxy(*node.node, ready);
-  std::promise<std::error_code> started;
-  proxy.init([&](std::error_code result) { started.set_value(result); });
-  require(!started.get_future().get(), "the node answers wallets");
-
-  System::Dispatcher dispatcher;
-  const std::filesystem::path folder = std::filesystem::temp_directory_path() / "soldo-check-service";
-  std::filesystem::remove_all(folder);
-  std::filesystem::create_directories(folder);
-  const PaymentService::WalletConfiguration configuration{(folder / "container").string(), "secret"};
-  const auto addressesIn = [&](const std::filesystem::path& path) {
-    WalletGreen copy(dispatcher, node.currency, proxy);
-    std::ifstream file(path, std::ios::binary);
-    copy.load(file, "secret");
-    std::vector<std::string> result;
-    for (size_t i = 0; i < copy.getAddressCount(); ++i) {
-      result.push_back(copy.getAddress(i));
-    }
-    copy.shutdown();
-    return result;
-  };
-
-  PaymentService::generateNewWallet(node.currency, configuration, check::log(), dispatcher);
-  WalletGreen wallet(dispatcher, node.currency, proxy);
-  PaymentService::WalletService service(node.currency, dispatcher, proxy, wallet, configuration, check::log());
-  service.init();
-  std::vector<std::string> addresses(1);
-  CHECK(!service.getAddresses(addresses) && addresses.size() == 1);
-  std::string address;
-  CHECK(!service.createAddress(address));
-  addresses.push_back(address);
-  const KeyPair imported = generateKeyPair();
-  CHECK(!service.createAddress(Common::podToHex(imported.secretKey), false, address));
-  addresses.push_back(address);
-  CHECK(addressesIn(configuration.walletFile) == addresses);
-  CHECK(service.createAddress("not a key", false, address) && service.createAddress(Common::podToHex(imported.secretKey), false, address));
-  CHECK(addressesIn(configuration.walletFile) == addresses);
-
-  // Another container in the place of this one: nothing is lost, and the service sees its payments
-  const AccountKeys owner = newAccount();
-  CHECK(!service.replaceWithNewWallet(Common::podToHex(owner.viewSecretKey)));
-  CHECK(!service.createAddress(Common::podToHex(owner.spendSecretKey), true, address));
-  CHECK(address == node.currency.accountAddressAsString(owner.address));
-  CHECK(addressesIn(configuration.walletFile) == std::vector<std::string>{address});
-  size_t kept = 0;
-  for (const auto& entry : std::filesystem::directory_iterator(folder)) {
-    if (entry.path().filename().string().find("before-reset") != std::string::npos) {
-      ++kept;
-      CHECK(addressesIn(entry.path()) == addresses);
-    }
-  }
-  CHECK(kept == 1);
-
-  // A payment has no confirmations until it is in a block
-  const AccountKeys customer = newAccount();
-  const std::vector<Coin> coins = enrich(node, customer);
-  const Transaction payment = pay(customer, coins[0], owner.address, node.currency.minimumFee());
-  CHECK(node.send(payment).m_added_to_pool);
-  const auto confirmations = [&]() -> int64_t {
-    System::Timer(dispatcher).sleep(20ms);
-    PaymentService::TransactionRpcInfo info;
-    return service.getTransaction(Common::podToHex(getObjectHash(payment)), info) ? -1 : info.confirmations;
-  };
-  CHECK(wait([&] { return confirmations() == 0; }));
-  node.mine(customer.address);
-  CHECK(wait([&] { return confirmations() == 1; }));
-  node.mine(customer.address, UNLOCK);
-  CHECK(wait([&] { return confirmations() == UNLOCK + 1; }));
-
-  // The payment has gone out, so it is no failure if the file cannot be written
-  std::filesystem::remove_all(folder);
-  PaymentService::SendTransaction::Request request;
-  request.sourceAddresses = {address};
-  request.changeAddress = address;
-  request.transfers = {{node.currency.accountAddressAsString(customer.address), coins[0].amount / 2}};
-  request.anonymity = 0;
-  request.fee = 10000000;
-  std::string hash;
-  CHECK(!service.sendTransaction(request, hash));
-  CHECK(node.pool() == 1 && hash.size() == 64);
 }
 
 int main() { return check::run(); }

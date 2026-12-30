@@ -135,6 +135,11 @@ namespace Tools
       char ch = static_cast<char>(std::cin.get());
       if (std::cin.eof() || ch == '\n' || ch == '\r')
       {
+        // A line of Windows ends with two symbols, the second one is not an answer to the next question
+        if (ch == '\r' && std::cin.peek() == '\n')
+        {
+          std::cin.get();
+        }
         break;
       }
       else if (std::cin.fail())

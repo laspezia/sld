@@ -17,6 +17,7 @@
 #include <System/Dispatcher.h>
 #include <System/Event.h>
 #include <System/EventLock.h>
+#include <System/InterruptedException.h>
 #include <System/Timer.h>
 #include <CryptoNoteCore/TransactionApi.h>
 
@@ -67,10 +68,13 @@ NodeRpcProxy::~NodeRpcProxy() {
   }
 }
 
+bool NodeRpcProxy::isAnswerLost(const std::error_code& ec) { return ec == make_error_code(error::NETWORK_ERROR); }
+
 void NodeRpcProxy::resetInternalState() {
   m_stop = false;
   m_peerCount.store(0, std::memory_order_relaxed);
   m_nodeHeight.store(0, std::memory_order_relaxed);
+  m_nodeBlockCount.store(0, std::memory_order_relaxed);
   m_networkHeight.store(0, std::memory_order_relaxed);
   m_lastKnowHash = CryptoNote::NULL_HASH;
   m_knownTxs.clear();
@@ -108,6 +112,13 @@ bool NodeRpcProxy::shutdown() {
 
   m_dispatcher->remoteSpawn([this]() {
     m_stop = true;
+    // Otherwise everybody would wait till the next question to the node, or till a silent node is given up
+    if (m_puller != nullptr) {
+      m_puller->interrupt();
+    }
+    if (m_context_group != nullptr) {
+      m_context_group->interrupt();
+    }
     // Run all spawned contexts
     m_dispatcher->yield();
   });
@@ -141,16 +152,23 @@ void NodeRpcProxy::workerThread(const INode::Callback& initialized_callback) {
 
     initialized_callback(std::error_code());
 
-    contextGroup.spawn([this]() {
-      Timer pullTimer(*m_dispatcher);
-      while (!m_stop) {
-        updateNodeStatus();
-        if (!m_stop) {
-          pullTimer.sleep(std::chrono::milliseconds(m_pullInterval));
+    ContextGroup puller(dispatcher);
+    m_puller = &puller;
+    puller.spawn([this]() {
+      try {
+        Timer pullTimer(*m_dispatcher);
+        while (!m_stop) {
+          updateNodeStatus();
+          if (!m_stop) {
+            pullTimer.sleep(std::chrono::milliseconds(m_pullInterval));
+          }
         }
+      } catch (const System::InterruptedException&) {
       }
     });
 
+    puller.wait();
+    m_puller = nullptr;
     contextGroup.wait();
     // Make sure all remote spawns are executed
     m_dispatcher->yield();
@@ -167,7 +185,7 @@ void NodeRpcProxy::workerThread(const INode::Callback& initialized_callback) {
 
 void NodeRpcProxy::updateNodeStatus() {
   bool updateBlockchain = true;
-  while (updateBlockchain) {
+  while (updateBlockchain && !m_stop) {
     updateBlockchainStatus();
     updateBlockchain = !updatePoolStatus();
   }
@@ -213,6 +231,7 @@ void NodeRpcProxy::updateBlockchainStatus() {
     if (blockHash != m_lastKnowHash) {
       m_lastKnowHash = blockHash;
       m_nodeHeight.store(static_cast<uint32_t>(rsp.block_header.height), std::memory_order_relaxed);
+      m_nodeBlockCount.store(static_cast<uint32_t>(rsp.block_header.height) + 1, std::memory_order_relaxed);
       m_lastLocalBlockTimestamp.store(rsp.block_header.timestamp, std::memory_order_relaxed);
       m_observerManager.notify(&INodeObserver::localBlockchainUpdated, m_nodeHeight.load(std::memory_order_relaxed));
     }
@@ -291,7 +310,7 @@ uint32_t NodeRpcProxy::getLastKnownBlockHeight() const {
 }
 
 uint32_t NodeRpcProxy::getLocalBlockCount() const {
-  return m_nodeHeight.load(std::memory_order_relaxed);
+  return m_nodeBlockCount.load(std::memory_order_relaxed);
 }
 
 uint32_t NodeRpcProxy::getKnownBlockCount() const {

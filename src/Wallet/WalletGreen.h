@@ -77,22 +77,44 @@ public:
   virtual bool isFusionTransaction(size_t transactionId) const override;
   virtual IFusionManager::EstimateResult estimate(uint64_t threshold) const override;
 
-	void updateInternalCache();
-	size_t getMaxTxSize();
-	bool txIsTooLarge(const TransactionParameters& sendingTransaction);
-	void clearCaches();
-	size_t getTxSize(const TransactionParameters &sendingTransaction);
-	void clearCacheAndShutdown();
-	void createViewWallet(const std::string &password, const std::string address, const Crypto::SecretKey &viewSecretKey);
+  // The next address of the row, see WalletKeys.h. It works in a wallet without the spend key too.
+  std::string createNextAddress();
+  // The first so many addresses of the row are here afterwards, and the chain is looked through again for their money: after the seed was typed
+  // in, or if there were more of them than was said. Those that have never got anything are taken away by dropUnusedAddresses.
+  void restoreAddresses(uint32_t count);
+  // From the end of the row, up to one that was used or is among the first ones. Returns how many are left in the row.
+  uint32_t dropUnusedAddresses(uint32_t leave);
+  uint32_t getAddressNumber(size_t index) const;
+  std::string getAddressLabel(size_t index) const;
+  void setAddressLabel(size_t index, const std::string& label);
+
+  // Looks through the whole chain again. What the chain does not know, whom the money was sent to and the comments, stays.
+  void rescan();
+  bool isViewOnly() const { return getTrackingMode() == WalletTrackingMode::TRACKING; }
+
+  // Has to be here before load, if the file may be locked with a hardware key
+  void askDeviceBy(AskDevice ask) { m_askDevice = std::move(ask); }
+  bool hasDevice() const { return !m_lock.device.empty(); }
+  // From the next saving on the file opens only with this key and the password; an empty record - with the password alone
+  void setDevice(const std::string& record, const Crypto::Hash& secret);
+
+  WalletNotes& notes() { return m_notes; }
+  const WalletNotes& notes() const { return m_notes; }
+  // The number of the format of the file this wallet was read from, 0 if it is new
+  uint32_t loadedVersion() const { return m_loadedVersion; }
+
+  // How big the payment would be. It is made and thrown away.
+  size_t getTxSize(const TransactionParameters& sendingTransaction);
+  size_t getMaxTxSize() const;
 
 protected:
   void throwIfNotInitialized() const;
   void throwIfStopped() const;
   void throwIfTrackingMode() const;
   void doShutdown();
-  //void clearCaches();
+  void clearCaches();
   void initWithKeys(const Crypto::PublicKey& viewPublicKey, const Crypto::SecretKey& viewSecretKey, const std::string& password);
-  std::string doCreateAddress_712WG(const Crypto::PublicKey& spendPublicKey, const Crypto::SecretKey& spendSecretKey, uint64_t creationTimestamp);
+  std::string doCreateAddress_712WG(const Crypto::PublicKey& spendPublicKey, const Crypto::SecretKey& spendSecretKey, uint64_t creationTimestamp, uint32_t number);
 
   struct InputInfo {
     TransactionTypes::InputKeyInfo keyInfo;
@@ -143,7 +165,7 @@ protected:
   virtual void synchronizationCompleted(std::error_code result) override;
 
   void onSynchronizationProgressUpdated(uint32_t processedBlockCount, uint32_t totalBlockCount);
-  void onSynchronizationCompleted();
+  void onSynchronizationCompleted(std::error_code result);
 
   virtual void onBlocksAdded(const Crypto::PublicKey& viewPublicKey, const std::vector<Crypto::Hash>& blockHashes) override;
   void blocksAdded(const std::vector<Crypto::Hash>& blockHashes);
@@ -161,7 +183,18 @@ protected:
   WalletOuts pickWallet(const std::string& address);
   std::vector<WalletOuts> pickWallets(const std::vector<std::string>& addresses);
 
+  // The balance of an address is counted when somebody asks for it. To count it after every payment means to go over all the coins every time:
+  // a miner's wallet with a hundred thousand of them never got to the end.
   void updateBalance(CryptoNote::ITransfersContainer* container);
+  void settleBalances() const;
+
+  // The chain is read by another thread, its news wait for their turn here
+  void tell(std::function<void()> news);
+  // Whatever is saved without the news that are still waiting would not know those payments for ever
+  void stopAndListen();
+  void listen();
+  // After the chain has been looked through again: a payment that is not in it has not happened
+  void checkHistory();
   void unlockBalances(uint32_t height);
 
   const WalletRecord& getWalletRecord(const Crypto::PublicKey& key) const;
@@ -169,7 +202,9 @@ protected:
   const WalletRecord& getWalletRecord(CryptoNote::ITransfersContainer* container) const;
 
   CryptoNote::AccountPublicAddress parseAddress(const std::string& address) const;
-  std::string addWallet(const Crypto::PublicKey& spendPublicKey, const Crypto::SecretKey& spendSecretKey, uint64_t creationTimestamp);
+  std::string addWallet(const Crypto::PublicKey& spendPublicKey, const Crypto::SecretKey& spendSecretKey, uint64_t creationTimestamp, uint32_t number);
+  KeyPair keysOfNumber(uint32_t number) const;
+  void loadAnew(bool saveDetails);
   AccountKeys makeAccountKeys(const WalletRecord& wallet) const;
   size_t getTransactionId(const Crypto::Hash& transactionHash) const;
   void pushEvent(const WalletEvent& event);
@@ -183,12 +218,7 @@ protected:
   };
 
   void prepareTransaction(std::vector<WalletOuts>&& wallets,
-    const std::vector<WalletOrder>& orders,
-    uint64_t fee,
-    uint64_t mixIn,
-    const std::string& extra,
-    uint64_t unlockTimestamp,
-    const DonationSettings& donation,
+    const TransactionParameters& parameters,
     const CryptoNote::AccountPublicAddress& changeDestinationAddress,
     PreparedTransaction& preparedTransaction);
 
@@ -215,10 +245,10 @@ protected:
   ReceiverAmounts splitAmount(uint64_t amount, const AccountPublicAddress& destination, uint64_t dustThreshold);
 
   std::unique_ptr<CryptoNote::ITransaction> makeTransaction(const std::vector<ReceiverAmounts>& decomposedOutputs,
-    std::vector<InputInfo>& keysInfo, const std::string& extra, uint64_t unlockTimestamp);
+    std::vector<InputInfo>& keysInfo, const TransactionParameters& parameters);
 
   void sendTransaction(const CryptoNote::Transaction& cryptoNoteTransaction);
-  size_t validateSaveAndSendTransaction(const ITransactionReader& transaction, const std::vector<WalletTransfer>& destinations, bool isFusion, bool send);
+  size_t validateSaveAndSendTransaction(const ITransactionReader& transaction, const std::vector<WalletTransfer>& destinations, const std::vector<TransactionMessage>& messages, bool isFusion, bool send);
 
   size_t insertBlockchainTransaction(const TransactionInformation& info, int64_t txBalance);
   size_t insertOutgoingTransactionAndPushEvent(const Crypto::Hash& transactionHash, uint64_t fee, const BinaryArray& extra, uint64_t unlockTimestamp);
@@ -281,7 +311,7 @@ protected:
   INode& m_node;
   bool m_stopped;
 
-  WalletsContainer m_walletsContainer;
+  mutable WalletsContainer m_walletsContainer;
   UnlockTransactionJobs m_unlockTransactionsJob;
   WalletTransactions m_transactions;
   WalletTransfers m_transfers; //sorted
@@ -303,13 +333,23 @@ protected:
   Crypto::PublicKey m_viewPublicKey;
   Crypto::SecretKey m_viewSecretKey;
 
-  uint64_t m_actualBalance;
-  uint64_t m_pendingBalance;
+  mutable uint64_t m_actualBalance;
+  mutable uint64_t m_pendingBalance;
+  mutable std::unordered_set<ITransfersContainer*> m_staleBalances;
 
 //  uint64_t m_upperTransactionSizeLimit;
   uint32_t m_transactionSoftLockTime;
 
   BlockHistory m_blockchain;
+
+  std::atomic<size_t> m_untold = 0;
+  System::Event m_allTold;
+
+  WalletNotes m_notes;
+  FileLock m_lock;
+  AskDevice m_askDevice;
+  uint32_t m_loadedVersion = 0;
+  bool m_isHistoryDoubtful = false;
 };
 // --------------------------------
 } //namespace CryptoNote

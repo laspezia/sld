@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <limits>
 #include <string>
 #include <vector>
@@ -65,6 +66,8 @@ struct WalletTransaction {
   uint64_t unlockTime;
   std::string extra;
   bool isBase;
+  // Comments to the payment. What was sent is known only here: in the chain it can be read by the one who has got it
+  std::vector<std::string> messages;
 };
 
 enum class WalletTransferType : uint8_t {
@@ -89,16 +92,23 @@ struct DonationSettings {
   uint64_t threshold = 0;
 };
 
+struct TransactionMessage {
+  std::string message;
+  std::string address;
+};
+
 struct TransactionParameters {
   std::vector<std::string> sourceAddresses;
   std::vector<WalletOrder> destinations;
   uint64_t fee = 0;
+  // Till when it waits for a block, seconds since 1970. Such a payment has no fee
   uint64_t ttl = 0;
   uint64_t mixIn = 0;
   std::string extra;
   uint64_t unlockTimestamp = 0;
   DonationSettings donation;
   std::string changeDestination;
+  std::vector<TransactionMessage> messages;
 };
 
 struct WalletTransactionWithTransfers {
@@ -109,6 +119,24 @@ struct WalletTransactionWithTransfers {
 struct TransactionsInBlockInfo {
   Crypto::Hash blockHash;
   std::vector<WalletTransactionWithTransfers> transactions;
+};
+
+// The number of an address in the row that is made from the keys of the wallet: the seed brings all of them back.
+// The first address of a file has number 0.
+constexpr uint32_t WALLET_FOREIGN_ADDRESS = std::numeric_limits<uint32_t>::max();  // it has a key of its own, not from the row
+
+struct WalletContact {
+  std::string name;
+  std::string address;
+  std::string paymentId;
+};
+
+// What a person has written down, it lives in the file of the wallet
+struct WalletNotes {
+  // Which wallet of the seed it is, see walletKeyOfSeed
+  uint32_t account = 0;
+  uint32_t nextAddress = 1;
+  std::vector<WalletContact> contacts;
 };
 
 class IWallet {

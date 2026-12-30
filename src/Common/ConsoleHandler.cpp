@@ -39,29 +39,23 @@ AsyncConsoleReader::~AsyncConsoleReader() {
 // --------------------------------
 void AsyncConsoleReader::start() {
   m_stop = false;
+  m_isWanted = false;
+  m_isReady = false;
+  m_isEnded = false;
   m_thread = std::thread(std::bind(&AsyncConsoleReader::consoleThread, this));
 }
 // --------------------------------
 bool AsyncConsoleReader::getline(std::string& line) {
-  return m_queue.pop(line);
-}
-// --------------------------------
-void AsyncConsoleReader::pause() {
-  if (m_stop) {
-    return;
+  std::unique_lock<std::mutex> lock(m_mutex);
+  m_isWanted = true;
+  m_changed.notify_all();
+  m_changed.wait(lock, [this] { return m_isReady || m_stop || (m_isEnded && m_isLeavingAtEnd); });
+  if (!m_isReady) {
+    return false;
   }
-
-  m_stop = true;
-
-  if (m_thread.joinable()) {
-    m_thread.join();
-  }
-
-  m_thread = std::thread();
-}
-// --------------------------------
-void AsyncConsoleReader::unpause() {
-  start();
+  m_isReady = false;
+  line = std::move(m_line);
+  return true;
 }
 // --------------------------------
 void AsyncConsoleReader::stop() {
@@ -70,8 +64,11 @@ void AsyncConsoleReader::stop() {
     return; // already stopping/stopped
   }
 
-  m_stop = true;
-  m_queue.close();
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_stop = true;
+  }
+  m_changed.notify_all();
 
   if (m_thread.joinable()) {
 #ifdef _WIN32
@@ -93,17 +90,31 @@ bool AsyncConsoleReader::stopped() const {
 
 void AsyncConsoleReader::consoleThread() {
 
-  while (waitInput()) {
+  for (;;) {
+    {
+      std::unique_lock<std::mutex> lock(m_mutex);
+      m_changed.wait(lock, [this] { return m_isWanted || m_stop; });
+    }
+
     std::string line;
-
-    if (!std::getline(std::cin, line)) {
+    if (!waitInput() || !std::getline(std::cin, line)) {
       break;
     }
 
-    if (!m_queue.push(line)) {
-      break;
+    {
+      std::lock_guard<std::mutex> lock(m_mutex);
+      m_line = std::move(line);
+      m_isWanted = false;
+      m_isReady = true;
     }
+    m_changed.notify_all();
   }
+
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_isEnded = true;
+  }
+  m_changed.notify_all();
 }
 
 bool AsyncConsoleReader::waitInput() {
@@ -160,14 +171,6 @@ void ConsoleHandler::start(bool startThread, const std::string& prompt, Console:
 void ConsoleHandler::stop() {
   requestStop();
   wait();
-}
-
-void ConsoleHandler::pause() {
-  m_consoleReader.pause();
-}
-
-void ConsoleHandler::unpause() {
-  m_consoleReader.unpause();
 }
 
 void ConsoleHandler::wait() {

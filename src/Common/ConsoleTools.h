@@ -31,5 +31,21 @@ enum class Color : uint8_t {
 
 void setTextColor(Color color);
 bool isConsoleTty();
+// There is a person at the keyboard. False if the input is a file, another program or nothing
+bool isKeyboard();
+
+// The thread in which this is made asks a person something. Another thread can tell it that there will be no answer: the read fails then
+class Asking {
+public:
+  Asking();
+  ~Asking();
+  Asking(const Asking&) = delete;
+  Asking& operator=(const Asking&) = delete;
+  // It may be only on its way to the read, so this has to be repeated until it goes away
+  void giveUp();
+
+private:
+  uintptr_t m_thread;
+};
 
 }}
