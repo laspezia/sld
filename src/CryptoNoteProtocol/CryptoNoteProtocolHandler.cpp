@@ -570,7 +570,18 @@ void CryptoNoteProtocolHandler::watchLoneliness(LoneNodeRules rules) {
   m_loneNode.emplace(std::move(rules));
 }
 // --------------------------------
+void CryptoNoteProtocolHandler::allowAlone(std::chrono::milliseconds patience) {
+  m_isAloneAllowed = true;
+  m_startAloneAt = std::chrono::steady_clock::now() + patience;
+}
+// --------------------------------
 bool CryptoNoteProtocolHandler::on_idle() {
+  if (m_startAloneAt && std::chrono::steady_clock::now() >= *m_startAloneAt) {
+    m_startAloneAt.reset();
+    if (isReady()) {
+      m_core.on_synchronized();
+    }
+  }
   if (m_loneNode) {
     if (isAlone() != m_isMiningHeld) {
       m_isMiningHeld = !m_isMiningHeld;

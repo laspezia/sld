@@ -345,7 +345,7 @@ void miner::merge_hr(){
 
   void miner::on_synchronized()
   {
-    if(m_do_mining) {
+    if(m_do_mining && !is_mining()) {
       start(m_mine_address, m_threads_total);
     }
   }

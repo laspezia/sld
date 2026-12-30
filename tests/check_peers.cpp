@@ -68,7 +68,8 @@ NodeServer::Limits quick() {
 
 class Node {
 public:
-  Node(uint16_t port, const std::vector<NetworkAddress>& peers = {}, NodeServer::Limits limits = {}, const std::string& bindIp = "127.0.0.1") :
+  Node(uint16_t port, const std::vector<NetworkAddress>& peers = {}, NodeServer::Limits limits = {}, const std::string& bindIp = "127.0.0.1",
+    const std::string& miningAddress = "") :
     port(port),
     folder(std::filesystem::temp_directory_path() / ("soldo-check-peers-" + std::to_string(port))),
     currency(CurrencyBuilder(silent).testnet(true).currency()),
@@ -95,7 +96,8 @@ public:
     CoreConfig coreConfig;
     coreConfig.configFolder = folder.string();
     MinerConfig minerConfig;
-    minerConfig.miningThreads = 0;
+    minerConfig.miningThreads = miningAddress.empty() ? 0 : 1;
+    minerConfig.startMining = miningAddress;
     started = server.init(config) && core.init(coreConfig, minerConfig, true);
     running.emplace(*dispatcher, [this] { server.run(); });
   }
@@ -545,6 +547,23 @@ TEST("programs are answered without neighbours only if that is allowed") {
   }
   CHECK(soon([&] { return b.protocol.getPeerCount() == 0; }));
   CHECK(b.protocol.isReady());
+}
+
+TEST("the mining from the settings begins without neighbours only if that is allowed") {
+  const std::string address = CurrencyBuilder(silent).testnet(true).currency().accountAddressAsString({generateKeyPair().publicKey, generateKeyPair().publicKey});
+  Node waiting(45711, {}, {}, "127.0.0.1", address);
+  Node alone(45712, {}, {}, "127.0.0.1", address);
+  alone.protocol.allowAlone(300ms);
+  CHECK(waiting.started && alone.started);
+  CHECK(soon([&] { return alone.height() > 2; }));
+  CHECK(waiting.height() == 1 && !waiting.core.get_miner().is_mining());
+  {
+    // Whoever comes later gets the blocks, and the mining goes on
+    Node c(45713, {{V4, 45712}});
+    CHECK(soon([&] { return c.height() > 2; }));
+    CHECK(alone.core.get_miner().is_mining());
+  }
+  alone.core.get_miner().stop();
 }
 
 TEST("a lonely node throws its branch away once and waits") {

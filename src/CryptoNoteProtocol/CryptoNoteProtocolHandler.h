@@ -55,7 +55,7 @@ namespace CryptoNote
     // Without it the node does not mind being alone: a test chain, or the one who runs it wants that
     void watchLoneliness(LoneNodeRules rules);
     // The one who runs it wants it to work without other nodes too
-    void allowAlone() { m_isAloneAllowed = true; }
+    void allowAlone(std::chrono::milliseconds patience = std::chrono::seconds(30));
     // There is something to answer programs with: the chain is that of the network, or there is no network to wait for
     bool isReady() const { return m_synchronized || (m_isAloneAllowed && m_peersCount == 0); }
     // Nobody would take a block that is found now
@@ -114,6 +114,8 @@ namespace CryptoNote
     std::atomic<size_t> m_peersCount;
     std::optional<LoneNode> m_loneNode;
     bool m_isAloneAllowed = false;
+    // When nobody has come by this time, the mining from the settings begins without them
+    std::optional<std::chrono::steady_clock::time_point> m_startAloneAt;
     bool m_isMiningHeld = false;
     Tools::ObserverManager<ICryptoNoteProtocolObserver> m_observerManager;
   };
