@@ -19,7 +19,8 @@ There is also `sldg` in the sources, it makes the first block of a new coin. `sl
 not in the archives any more: what is good in it moves into `sldw`. To move a wallet there: `export_keys` in `sldwhd`, then
 `sldw --generate-new-wallet mywallet --restore-keys --spend-key <private spend key> --view-key <private view key>`.
 
-Releases: https://github.com/monselice/sld/releases
+Releases: https://github.com/laspezia/sld/releases. Those before build 786 are at https://github.com/monselice/sld/releases, where the
+project lived until the end of 2026.
 
 ## Running a node
 

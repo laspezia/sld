@@ -1,5 +1,6 @@
 Fluorine version:
  Build #786
+  - the project has moved to https://github.com/laspezia/sld, new builds come out there;
   - IMPORTANT, daemon: two more holes are closed. A block with an honest proof of work and something wrong inside could stop a node:
       one kind of a wrong payment to the miner brought the program down;
       after a payment that spends what has been made in the same block the node refused every block that came later, for ever.
