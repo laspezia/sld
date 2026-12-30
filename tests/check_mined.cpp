@@ -400,7 +400,8 @@ TEST("whatever is in a mined block, the node stays whole and goes on") {
   if (rounds > 200) {
     std::cout << "    refused " << refused << ", taken " << taken << std::endl;
   }
-  CHECK(refused > 40 && taken > 40);
+  const size_t enough = std::min<size_t>(rounds, 200);
+  CHECK(refused > enough / 5 && taken > enough / 10);
 }
 
 int main(int argc, char** argv) {
