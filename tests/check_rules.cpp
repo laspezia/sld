@@ -4,6 +4,7 @@
 #include <limits>
 #include <sstream>
 
+#include "Common/StringTools.h"
 #include "CryptoNoteCore/Checkpoints.h"
 #include "CryptoNoteCore/CryptoNoteFormatUtils.h"
 #include "CryptoNoteCore/Currency.h"
@@ -98,6 +99,34 @@ TEST("the fork changes everything at one height") {
     isLucky |= before > 1000000;
   }
   CHECK(isLucky);
+}
+
+TEST("a prize is a hundred ordinary rewards or more, whatever a block gave then") {
+  const Currency currency = coin();
+  // The lottery counts equal digits among seven of the hash of the block before
+  const auto reward = [&](uint32_t height, size_t equal, uint64_t fee) {
+    std::string text(64, '0');
+    for (size_t i = 0; i < 7; ++i) {
+      text[6 * (i + 1)] = i < equal ? 'a' : static_cast<char>('0' + i);
+    }
+    Crypto::Hash hash;
+    CHECK(Common::podFromHex(text, hash));
+    uint64_t sum = 0;
+    int64_t emission = 0;
+    CHECK(currency.getBlockReward(0, 0, 0, fee, height, sum, emission, hash));
+    return sum;
+  };
+  for (const uint32_t height : {2u, 1001u, 1002u, 740621u, 740622u, 14499999u, 14500000u, 20000000u}) {
+    for (size_t equal = 1; equal <= 7; ++equal) {
+      for (const uint64_t fee : {UINT64_C(0), UINT64_C(5000000)}) {
+        CHECK(currency.isPrize(height, reward(height, equal, fee)) == (equal >= 4));
+      }
+    }
+  }
+  CHECK(reward(14499999, 1, 0) == 1000000 && reward(14499999, 4, 0) == 100000000);
+  CHECK(reward(14500000, 1, 0) == 6000000 && reward(14500000, 4, 0) == 600000000);
+  // What the maker of the coin took
+  CHECK(!currency.isPrize(1, reward(1, 1, 0)));
 }
 
 TEST("the money is shown in the new scale, a hundred for one of old") {

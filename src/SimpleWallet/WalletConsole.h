@@ -54,6 +54,8 @@ private:
   auto inWallet(Action action) -> decltype(action());
   bool askPassword();
   std::string amount(uint64_t sum) const { return m_currency.formatAmount(sum); }
+  using Colour = std::ostream& (*)(std::ostream&);
+  Colour colourOf(const CryptoNote::WalletTransaction& transaction) const;
   std::string signedAmount(int64_t sum) const;
   std::vector<Transaction> history();
   std::set<std::string> myAddresses();

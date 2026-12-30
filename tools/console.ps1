@@ -30,6 +30,7 @@ public static class Screen {
 	[DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
 	[DllImport("kernel32")] static extern bool SetConsoleCtrlHandler(IntPtr h, bool add);
 	[DllImport("kernel32")] static extern bool GenerateConsoleCtrlEvent(int e, int group);
+	[DllImport("kernel32", SetLastError = true)] static extern bool ReadConsoleOutputAttribute(IntPtr h, [Out] short[] colours, int count, int at, out int done);
 	static IntPtr input = (IntPtr)(-1), output = (IntPtr)(-1);
 	public static int Start(string line, string dir) {
 		StartupInfo si = new StartupInfo(); si.cb = Marshal.SizeOf(si); si.flags = 1; si.show = 0;
@@ -62,6 +63,11 @@ public static class Screen {
 		int size = info.w * (info.cy + 1), done; StringBuilder text = new StringBuilder(size + 1);
 		ReadConsoleOutputCharacterW(output, text, size, 0, out done);
 		return text.ToString(0, Math.Min(done, text.Length));
+	}
+	// The colour of a letter of what Read() has returned: 2 is green, 10 is bright green
+	public static int Colour(int at) {
+		Info info; short[] one = new short[1]; int done;
+		return GetConsoleScreenBufferInfo(output, out info) && ReadConsoleOutputAttribute(output, one, 1, (at / info.w) << 16 | at % info.w, out done) && done == 1 ? one[0] & 15 : -1;
 	}
 }
 '@
@@ -129,7 +135,7 @@ try {
 
 	# Money: a person is asked, and nothing goes without a yes and the password
 	$env:TEMP = $dir; $env:TMP = $dir
-	& $make console 170 $mine | Out-Null
+	& $make console 170 $mine --prize | Out-Null
 	$script:d = Start-Process $daemon -ArgumentList '--testnet', '--no-console', "--data-dir=`"$dir\soldo-check-coins-console`"", "--log-file=`"$dir\d.log`"", '--p2p-bind-ip=127.0.0.1', "--p2p-bind-port=$Port", "--rpc-bind-port=$($Port + 1)" -PassThru -WindowStyle Hidden
 	[void]$script:d.Handle
 	$script:node = "127.0.0.1:$($Port + 1)"
@@ -137,6 +143,12 @@ try {
 	# The first wallet was made just now and looks at nothing that was before it
 	Start-Wallet "--generate-new-wallet=rich --restore-seed --seed=`"$words`""
 	[void](Wait-For 'Make up a password'); [Screen]::Type("secret`rsecret`r"); [void](Wait-For '>> ' 30)
+	# Only a prize is bright, 600 and more. The others are 6 or 12
+	[Screen]::Type("incoming 4`r"); [void](Wait-For '4 payments, has come')
+	$seen = [Screen]::Read()
+	$sums = @([regex]::Matches($seen, '\+(\d+)\.\d{6}  fee') | Select-Object -Last 4 | ForEach-Object { [pscustomobject]@{ Sum = [int]$_.Groups[1].Value; Colour = [Screen]::Colour($_.Index) } })
+	Test-That ($sums.Count -eq 4 -and $sums[3].Sum -ge 600 -and $sums[3].Colour -eq 10) 'a prize of the lottery is bright'
+	Test-That (-not ($sums | Where-Object { ($_.Sum -ge 600) -ne ($_.Colour -eq 10) -or $_.Colour -notin 2, 10 })) 'an ordinary reward is not'
 	[Screen]::Type("transfer 0 $mine 5`r")
 	Test-That ((Wait-For '(y/n)') -and [Screen]::Read().Contains('You are going to send')) 'a payment is shown first'
 	[Screen]::Type("n`r")

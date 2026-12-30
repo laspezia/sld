@@ -204,7 +204,7 @@ void WalletConsole::tell(const WalletTransaction& transaction) {
   if (transaction.state != WalletTransactionState::SUCCEEDED || transaction.totalAmount == 0 || (transaction.totalAmount < 0 && !isConfirmed(transaction))) {
     return;
   }
-  std::cout << "\r" << (transaction.totalAmount > 0 ? green : maroon)
+  std::cout << "\r" << colourOf(transaction)
     << (isConfirmed(transaction) ? "block " + std::to_string(transaction.blockHeight) : std::string("waits for a block")) << "  " << Common::podToHex(transaction.hash) << "  "
     << signedAmount(transaction.totalAmount) << std::endl;
   if (transaction.totalAmount > 0) {
@@ -287,6 +287,14 @@ const std::vector<WalletConsole::Command>& WalletConsole::commands() {
 }
 
 std::string WalletConsole::signedAmount(int64_t sum) const { return (sum >= 0 ? "+" : "") + m_currency.formatAmount(sum); }
+
+// Bright is only what a miner has won in the lottery, not a big sum: what is big depends on the price and on the scale
+WalletConsole::Colour WalletConsole::colourOf(const WalletTransaction& transaction) const {
+  if (transaction.totalAmount <= 0) {
+    return transaction.totalAmount < 0 ? maroon : grey;
+  }
+  return transaction.isBase && isConfirmed(transaction) && m_currency.isPrize(transaction.blockHeight, static_cast<uint64_t>(transaction.totalAmount)) ? lime : green;
+}
 
 bool WalletConsole::askPassword() {
   if (m_settings.isPasswordGiven || !m_isPersonThere) {
@@ -672,7 +680,7 @@ void WalletConsole::show(const std::vector<Transaction>& transactions, const Arg
   for (size_t i = transactions.size() - count; i < transactions.size(); ++i) {
     const WalletTransaction& transaction = transactions[i].transaction;
     (transaction.totalAmount > 0 ? came : went) += transaction.totalAmount;
-    std::cout << (transaction.totalAmount > 0 ? green : transaction.totalAmount < 0 ? maroon : grey)
+    std::cout << colourOf(transaction)
       << (isConfirmed(transaction) ? timeText(transaction.timestamp) : std::string("waits for a block  ")) << "  " << Common::podToHex(transaction.hash)
       << "  " << std::setw(AMOUNT_WIDTH) << signedAmount(transaction.totalAmount) << "  fee " << amount(transaction.fee);
     if (isConfirmed(transaction)) {

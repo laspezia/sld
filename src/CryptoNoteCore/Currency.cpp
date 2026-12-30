@@ -292,6 +292,18 @@ uint64_t Currency::LotteryRewardFactor(const uint64_t _level) const {
 	return factor;
 }
 ////////////////////////////////////////////////////////////////////////////
+bool Currency::isPrize(uint32_t height, uint64_t reward) const {
+  if (height < parameters::INITIAL_BLOCKS_TO_SKIP_Z) {
+    return false;
+  }
+  const uint64_t ordinary = forkedAt(height) ? parameters::COMMON_REWARD_FORK
+    : height >= Z_FORK_BLOCK_7 ? parameters::COMMON_REWARD_Z / 100
+    : height >= parameters::RUSH_BLOCKS_Z + parameters::INITIAL_BLOCKS_TO_SKIP_Z ? parameters::COMMON_REWARD_Z : parameters::RUSH_REWARD_Z;
+  // Between a tenfold reward and a hundredfold there is nothing, so neither the fees nor the fine for a big block matter. The first blocks
+  // gave ten rewards for a double one.
+  return reward > 20 * ordinary;
+}
+////////////////////////////////////////////////////////////////////////////
 uint64_t Currency::LotteryLockFactor(const uint64_t _level) const {
 	
 	uint64_t factor = 1;

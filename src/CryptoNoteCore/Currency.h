@@ -111,6 +111,8 @@ public:
   }
   // reward is what getBlockReward() returned: the fee is already inside
   bool isMinerRewardValid(uint64_t minerReward, uint64_t reward, uint64_t fee, uint32_t height) const;
+  // For the eyes only: the miner has won a hundred ordinary rewards or more. Twice the reward comes in every tenth block and is no event
+  bool isPrize(uint32_t height, uint64_t reward) const;
 
   bool constructMinerTx(uint32_t height, size_t medianSize, uint64_t alreadyGeneratedCoins, size_t currentBlockSize,
     uint64_t fee, const AccountPublicAddress& minerAddress, Transaction& tx,
