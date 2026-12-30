@@ -11,7 +11,7 @@
 
 namespace CryptoNote {
 
-// The wallet for programs: a shop, an exchange, a script. Requests are JSON-RPC 2.0 at /json_rpc, README.md lists them.
+// The wallet for programs: a shop, an exchange, a script. Requests are JSON-RPC 2.0 at /json_rpc, payments-quick-start-EN.md of laspezia/DOC lists them.
 //
 // A parameter with a name that the method does not know is an error: a misspelt "anonymity" would otherwise be silently replaced by the usual one.
 //
