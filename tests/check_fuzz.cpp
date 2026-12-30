@@ -422,6 +422,32 @@ TEST("requests of wallets and explorers") {
   CHECK(world.isAlive());
 }
 
+TEST("an answer has nothing that has not been put into it") {
+  World world;
+  const auto ask = [&](const std::string& body) {
+    // What was on the stack before must not be seen
+    volatile unsigned char dirt[16384];
+    for (volatile unsigned char& byte : dirt) {
+      byte = 0xAB;
+    }
+    HttpRequest request;
+    request.setUrl("/json_rpc");
+    request.setBody(body);
+    HttpResponse response;
+    static_cast<HttpServer&>(world.rpc).processRequest(request, response);
+    return Common::JsonValue::fromString(response.getBody())("result");
+  };
+  const Common::JsonValue core = ask("{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"get_blockchain_settings\",\"params\":{}}")("core");
+  for (const char* name : {"MIN_MIXIN", "MIXIN_START_HEIGHT", "MANDATORY_TRANSACTION", "TAIL_EMISSION_REWARD", "EMISSION_SPEED_FACTOR",
+         "MANDATORY_MIXIN_BLOCK_VERSION", "CRYPTONOTE_COIN_VERSION"}) {
+    CHECK(core(name).getInteger() == 0);
+  }
+  CHECK(core("EXPECTED_NUMBER_OF_BLOCKS_PER_DAY").getInteger() * core("DIFFICULTY_TARGET").getInteger() == 24 * 60 * 60);
+  // A question without a size is not a question about a random one
+  const std::string address = world.node.currency.accountAddressAsString(world.alice.address);
+  CHECK(ask("{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"getblocktemplate\",\"params\":{\"wallet_address\":\"" + address + "\"}}")("reserved_offset").getInteger() == 0);
+}
+
 TEST("the words of HTTP") {
   const auto parse = [](const std::string& data) {
     std::istringstream stream(data);

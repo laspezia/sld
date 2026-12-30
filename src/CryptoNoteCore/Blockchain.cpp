@@ -288,12 +288,31 @@ bool Blockchain::pushBlock(const Block& block, block_verification_context& bvc) 
 
 bool Blockchain::pushBlock(const Block& block, const std::vector<Transaction>& transactions, block_verification_context& bvc) {
   const Lock lock(m_blockchain_lock);
+  bool isAdded = false;
+  try {
+    isAdded = addBlock(block, transactions);
+  } catch (const std::exception& e) {
+    // Nobody knows what it is, but it must not stop the node: the chain stays as it was, the next block may be a good one
+    logger(ERROR, BRIGHT_RED) << "The block at height " << m_blocks.size() << " cannot be checked and is refused: " << e.what();
+  }
+  if (!isAdded) {
+    bvc.m_verification_failed = true;
+    return false;
+  }
+
+  m_store->commitIfTime();
+  updateBlockSizeLimit();
+  forgetOldBranches();
+  bvc.m_verification_failed = false;
+  bvc.m_added_to_main_chain = true;
+  return true;
+}
+
+// False or an exception: nothing has changed
+bool Blockchain::addBlock(const Block& block, const std::vector<Transaction>& transactions) {
   const auto started = std::chrono::steady_clock::now();
   const Crypto::Hash hash = get_block_hash(block);
   const uint32_t height = static_cast<uint32_t>(m_blocks.size());
-
-  // Until everything has been checked
-  bvc.m_verification_failed = true;
 
   if (m_store->blockHeight(hash)) {
     logger(ERROR, BRIGHT_RED) << "Block " << hash << " already exists in blockchain.";
@@ -336,17 +355,14 @@ bool Blockchain::pushBlock(const Block& block, const std::vector<Transaction>& t
   }
 
   // The transactions go into the index one by one: each has to see what the previous ones have spent.
+  ChainStore::Together together(*m_store);
   BlockEntry entry;
   entry.bl = block;
   entry.height = height;
   entry.transactions.reserve(transactions.size() + 1);
-  const auto refuse = [&] {
-    popTransactions(entry);
-    return false;
-  };
 
   if (!pushTransaction(entry, block.baseTransaction, getObjectHash(block.baseTransaction))) {
-    return refuse();
+    return false;
   }
   size_t size = getObjectBinarySize(block.baseTransaction);
   uint64_t fees = 0;
@@ -369,7 +385,7 @@ bool Blockchain::pushBlock(const Block& block, const std::vector<Transaction>& t
     }
     if (fault != nullptr) {
       logger(INFO, BRIGHT_WHITE) << "Block " << hash << " has at least one invalid transaction: " << txHash << ", " << fault;
-      return refuse();
+      return false;
     }
 
     size += getObjectBinarySize(tx);
@@ -378,7 +394,7 @@ bool Blockchain::pushBlock(const Block& block, const std::vector<Transaction>& t
   }
 
   if (!checkCumulativeBlockSize(hash, size, height)) {
-    return refuse();
+    return false;
   }
 
   const uint64_t generatedBefore = m_blocks.empty() ? 0 : m_blocks.back().already_generated_coins;
@@ -387,19 +403,15 @@ bool Blockchain::pushBlock(const Block& block, const std::vector<Transaction>& t
   int64_t emissionChange = 0;
   if (!checkMinerReward(block, height, size, generatedBefore, fees, reward, emissionChange)) {
     logger(INFO, BRIGHT_WHITE) << "Block " << hash << " has invalid miner transaction";
-    return refuse();
+    return false;
   }
 
   entry.block_cumulative_size = size;
   entry.cumulative_difficulty = difficultyBefore + difficulty;
   entry.already_generated_coins = generatedBefore + emissionChange + interest;
   m_blocks.push(hash, block.timestamp, entry);
-  m_store->commitIfTime();
-  updateBlockSizeLimit();
-  forgetOldBranches();
+  together.keep();
 
-  bvc.m_verification_failed = false;
-  bvc.m_added_to_main_chain = true;
   logger(DEBUGGING) << "+++++ BLOCK SUCCESSFULLY ADDED\nid:\t" << hash << "\nPoW:\t" << proof << "\nHEIGHT " << height << ", difficulty:\t" << difficulty
     << "\nblock reward: " << m_currency.formatAmount(reward) << ", fee = " << m_currency.formatAmount(fees) << ", cumulative size: " << size << ", "
     << milliseconds(std::chrono::steady_clock::now() - started) << "(" << milliseconds(proofTime) << ")ms";
@@ -521,8 +533,10 @@ void Blockchain::removeLastBlock() {
   m_checks.forget();
   const BlockEntry& last = m_blocks.back();
   const uint64_t timestamp = last.bl.timestamp;
+  ChainStore::Together together(*m_store);
   popTransactions(last);
   m_blocks.pop(timestamp);
+  together.keep();
 }
 
 void Blockchain::popTransactions(const BlockEntry& block) {
@@ -610,7 +624,8 @@ void Blockchain::saveTransactions(const std::vector<Transaction>& transactions) 
     // After a crash the pool may be older than the chain and still have what is in the block
     tx_verification_context context{};
     if (!m_tx_pool.have_tx(getObjectHash(*tx)) && !m_tx_pool.add_tx(*tx, context, true)) {
-      throw std::runtime_error("Failed to return a transaction to the pool");
+      // The one who has paid sends it again. To stop here would leave the chain without the blocks that are being changed
+      logger(ERROR, BRIGHT_RED) << "Failed to return the transaction " << getObjectHash(*tx) << " to the pool";
     }
   }
 }

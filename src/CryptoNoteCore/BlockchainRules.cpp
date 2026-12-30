@@ -194,11 +194,15 @@ bool Blockchain::checkMinerReward(const Block& block, uint32_t height, size_t si
 // TRANSACTIONS
 // --------------------------------------------------------------------------------------------------------------------
 
-bool Blockchain::haveSpentKeyImages(const Transaction& tx) {
+bool Blockchain::haveSpentInputs(const Transaction& tx) {
   const Lock lock(m_blockchain_lock);
   return std::any_of(tx.inputs.begin(), tx.inputs.end(), [this](const TransactionInput& input) {
-    const auto* key = std::get_if<KeyInput>(&input.base());
-    return key != nullptr && m_store->isSpent(key->keyImage);
+    if (const auto* key = std::get_if<KeyInput>(&input.base())) {
+      return m_store->isSpent(key->keyImage);
+    }
+    const auto* multisignature = std::get_if<MultisignatureInput>(&input.base());
+    bool isUsed = false;
+    return multisignature != nullptr && m_store->multisignature(multisignature->amount, multisignature->outputIndex, isUsed) && isUsed;
   });
 }
 
@@ -215,21 +219,14 @@ bool Blockchain::checkTransactionInputs(const Transaction& tx, BlockInfo& maxUse
   return checkTransactionInputs(tx, maxUsedBlock, static_cast<BlockInfo*>(nullptr)) && checkTransactionOutputs(tx);
 }
 
-// The pool asks about the same transaction again and again, and checking signatures is long. Once checked, they stay right as long as
-// the block with the freshest of the outputs is in the chain; once wrong, they stay wrong as long as the last block is the same.
+// The pool asks about the same transaction again and again, and checking signatures is long. Once right, they stay right as long as the block with
+// the freshest of the outputs is in the chain and the chain is not shorter than it was: in a shorter one the coins may be too young again.
+// Once wrong, they stay wrong as long as the last block is the same.
 bool Blockchain::checkTransactionInputs(const Transaction& tx, BlockInfo& maxUsedBlock, BlockInfo& lastFailed) {
   const Lock lock(m_blockchain_lock);
-  const auto isHere = [this](const BlockInfo& block) {
-    return block.height < getCurrentBlockchainHeight() && getBlockIdByHeight(block.height) == block.id;
-  };
-
-  if (!maxUsedBlock.empty()) {
-    if (maxUsedBlock.height >= getCurrentBlockchainHeight()) {
-      return false;
-    }
-    if (isHere(maxUsedBlock)) {
-      return true;
-    }
+  const uint32_t blocks = getCurrentBlockchainHeight();
+  if (!maxUsedBlock.empty() && maxUsedBlock.checkedAt <= blocks && maxUsedBlock.height < blocks && getBlockIdByHeight(maxUsedBlock.height) == maxUsedBlock.id) {
+    return true;
   }
   if (!lastFailed.empty() && lastFailed.id == getTailId()) {
     return false;
@@ -252,6 +249,7 @@ bool Blockchain::checkTransactionInputs(const Transaction& tx, BlockInfo& maxUse
     return false;
   }
   maxUsedBlock.id = getBlockIdByHeight(maxUsedBlock.height);
+  maxUsedBlock.checkedAt = getCurrentBlockchainHeight();
   return true;
 }
 
@@ -289,7 +287,7 @@ bool Blockchain::checkTransactionInputs(const Transaction& tx, uint32_t* maxUsed
         return false;
       }
     } else if (std::holds_alternative<MultisignatureInput>(tx.inputs[i].base())) {
-      if (!checkMultisignatureInput(tx, prefixHash, i)) {
+      if (!checkMultisignatureInput(tx, prefixHash, i, maxUsedHeight)) {
         return false;
       }
     } else {
@@ -328,7 +326,8 @@ std::optional<Ring> Blockchain::readRing(const KeyInput& input) const {
   Ring ring;
   for (const uint32_t index : relative_output_offsets_to_absolute(input.outputIndexes)) {
     const auto position = m_store->output(input.amount, index);
-    if (!position) {
+    // An output of the very block that is being added has its number already, but it cannot be spent yet
+    if (!position || position->transaction.block >= m_store->blockCount()) {
       return std::nullopt;
     }
 
@@ -345,7 +344,7 @@ std::optional<Ring> Blockchain::readRing(const KeyInput& input) const {
   return ring;
 }
 
-bool Blockchain::checkMultisignatureInput(const Transaction& tx, const Crypto::Hash& prefixHash, size_t number) {
+bool Blockchain::checkMultisignatureInput(const Transaction& tx, const Crypto::Hash& prefixHash, size_t number, uint32_t* maxUsedHeight) {
   const MultisignatureInput& input = std::get<MultisignatureInput>(tx.inputs[number]);
   const std::vector<Crypto::Signature>& signatures = tx.signatures[number];
   const auto wrong = [&](const char* what) {
@@ -355,7 +354,7 @@ bool Blockchain::checkMultisignatureInput(const Transaction& tx, const Crypto::H
 
   bool isUsed = false;
   const auto position = m_store->multisignature(input.amount, input.outputIndex, isUsed);
-  if (!position) {
+  if (!position || position->transaction.block >= m_store->blockCount()) {
     return wrong("there is no such output");
   }
   if (isUsed) {
@@ -378,6 +377,10 @@ bool Blockchain::checkMultisignatureInput(const Transaction& tx, const Crypto::H
   }
   if (output->term != 0 && position->transaction.block + output->term > getCurrentBlockchainHeight()) {
     return wrong("the deposit has not ended");
+  }
+
+  if (maxUsedHeight != nullptr) {
+    *maxUsedHeight = std::max(*maxUsedHeight, position->transaction.block);
   }
 
   // The signatures go in the order of the keys, some keys may have none

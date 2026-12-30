@@ -346,6 +346,7 @@ bool RpcServer::on_get_blockchain_settings(const COMMAND_RPC_GET_BLOCKCHAIN_SETT
 
   const uint32_t next = m_core.get_current_blockchain_height();
   res.core.DIFFICULTY_TARGET = m_core.getCurrency().difficultyTargetAt(next);
+  res.core.EXPECTED_NUMBER_OF_BLOCKS_PER_DAY = 24 * 60 * 60 / res.core.DIFFICULTY_TARGET;
   res.core.CRYPTONOTE_DISPLAY_DECIMAL_POINT = m_core.getCurrency().numberOfDecimalPlaces();
   res.core.MONEY_SUPPLY = std::to_string(m_core.getCurrency().moneySupply());
   res.core.DEFAULT_DUST_THRESHOLD = m_core.getCurrency().defaultDustThreshold();

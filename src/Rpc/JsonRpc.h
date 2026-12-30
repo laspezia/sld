@@ -189,8 +189,9 @@ void invokeJsonRpcCommand(HttpClient& httpClient, const std::string& method, con
 
 template <typename Request, typename Response, typename Handler>
 bool invokeMethod(const JsonRpcRequest& jsReq, JsonRpcResponse& jsRes, Handler handler) {
-  Request req;
-  Response res;
+  // What the other side has not named is zero, and so is what we have not filled in
+  Request req{};
+  Response res{};
 
   if (!std::is_same<Request, CryptoNote::EMPTY_STRUCT>::value && !jsReq.loadParams(req)) {
     throw JsonRpcError(JsonRpc::errInvalidParams);

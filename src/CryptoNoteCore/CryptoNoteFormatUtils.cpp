@@ -251,70 +251,45 @@ bool check_inputs_types_supported(const TransactionPrefix& tx) {
 }
 
 bool check_outs_valid(const TransactionPrefix& tx, std::string* error) {
-	
-	std::unordered_set<PublicKey> keys_seen;
-	
-  for (const TransactionOutput& out : tx.outputs) {
-    if (out.target.type() == typeid(KeyOutput)) {
-      if (out.amount == 0) {
-        if (error) {
-          *error = "Zero amount ouput";
-        }
-        return false;
-      }
+  // Not everybody wants to know why
+  const auto wrong = [error](const char* what) {
+    if (error != nullptr) {
+      *error = what;
+    }
+    return false;
+  };
 
-      if (!check_key(std::get<KeyOutput>(out.target).key)) {
-        if (error) {
-          *error = "Output with invalid key";
-        }
-        return false;
+  std::unordered_set<PublicKey> seen;
+  for (const TransactionOutput& output : tx.outputs) {
+    if (const auto* one = std::get_if<KeyOutput>(&output.target.base())) {
+      if (output.amount == 0) {
+        return wrong("Output with a zero amount");
       }
-//zz
-			if (keys_seen.find(std::get<KeyOutput>(out.target).key) != keys_seen.end()) {
-				
-				if (error) {*error = "The same output target is present more than once";}				
-				return false;
-			}
-			
-			keys_seen.insert(std::get<KeyOutput>(out.target).key);
-//zz    
-	} else if (out.target.type() == typeid(MultisignatureOutput)) {
+      if (!check_key(one->key)) {
+        return wrong("Output with an invalid key");
+      }
+      if (!seen.insert(one->key).second) {
+        return wrong("The same output key is present more than once");
+      }
+    } else if (const auto* several = std::get_if<MultisignatureOutput>(&output.target.base())) {
       if (tx.version < TRANSACTION_VERSION_2) {
-        *error = "Transaction contains multisignature output but its version is less than 2";
-        return false;
+        return wrong("There is a multisignature output, but the version of the transaction is less than 2");
       }
-
-      const MultisignatureOutput& multisignatureOutput = std::get<MultisignatureOutput>(out.target);
-      if (multisignatureOutput.requiredSignatureCount > multisignatureOutput.keys.size()) {
-        if (error) {
-          *error = "Multisignature output with invalid required signature count";
-        }
-        return false;
+      if (several->requiredSignatureCount > several->keys.size()) {
+        return wrong("Multisignature output that needs more signatures than it has keys");
       }
-      for (const PublicKey& key : multisignatureOutput.keys) {
+      for (const PublicKey& key : several->keys) {
         if (!check_key(key)) {
-          if (error) {
-            *error = "Multisignature output with invalid public key";
-          }
-          return false;
+          return wrong("Multisignature output with an invalid key");
         }
-//zz
-			if (keys_seen.find(key) != keys_seen.end()) {
-				
-				if (error) {*error = "The same multisignature output target is present more than once";}
-				return false;
-			}
-			keys_seen.insert(key);
-//zz
+        if (!seen.insert(key).second) {
+          return wrong("The same multisignature output key is present more than once");
+        }
       }
-	  } else {
-      if (error) {
-        *error = "Output with invalid type";
-      }
-      return false;
+    } else {
+      return wrong("Output of an unknown type");
     }
   }
-
   return true;
 }
 

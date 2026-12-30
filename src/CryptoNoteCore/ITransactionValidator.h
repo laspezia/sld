@@ -12,6 +12,7 @@ namespace CryptoNote {
   struct BlockInfo {
     uint32_t height;
     Crypto::Hash id;
+    uint32_t checkedAt;  // so many blocks there were at the check. Is not kept in the file
 
     BlockInfo() {
       clear();
@@ -20,6 +21,7 @@ namespace CryptoNote {
     void clear() {
       height = 0;
       id = CryptoNote::NULL_HASH;
+      checkedAt = UINT32_MAX;
     }
 
     bool empty() const {
@@ -33,7 +35,8 @@ namespace CryptoNote {
     
     virtual bool checkTransactionInputs(const CryptoNote::Transaction& tx, BlockInfo& maxUsedBlock) = 0;
     virtual bool checkTransactionInputs(const CryptoNote::Transaction& tx, BlockInfo& maxUsedBlock, BlockInfo& lastFailed) = 0;
-    virtual bool haveSpentKeyImages(const CryptoNote::Transaction& tx) = 0;
+    // Something that the transaction spends has been spent in the chain
+    virtual bool haveSpentInputs(const CryptoNote::Transaction& tx) = 0;
     virtual bool checkTransactionSize(size_t blobSize) = 0;
   };
 

@@ -320,7 +320,7 @@ bool tx_memory_pool::removeExpired() {
       const bool isOld = age > (it->keptByBlock ? m_currency.mempoolTxFromAltBlockLiveTime() : m_currency.mempoolTxLiveTime());
       const bool isExpired = isOld || (ttl != m_ttlIndex.end() && ttl->second <= now);
       // Its coins have been spent in a block by another transaction, or by this one while the pool was lying in the file
-      const bool isSpent = !it->keptByBlock && m_validator.haveSpentKeyImages(it->tx);
+      const bool isSpent = !it->keptByBlock && m_validator.haveSpentInputs(it->tx);
       if (!isExpired && !isSpent) {
         ++it;
         continue;
@@ -345,7 +345,7 @@ bool tx_memory_pool::removeExpired() {
 // --------------------------------------------------------------------------------------------------------------------
 
 bool tx_memory_pool::isReady(const TransactionDetails& details, TransactionCheckInfo& info) const {
-  return m_validator.checkTransactionInputs(details.tx, info.maxUsedBlock, info.lastFailedBlock) && !m_validator.haveSpentKeyImages(details.tx);
+  return m_validator.checkTransactionInputs(details.tx, info.maxUsedBlock, info.lastFailedBlock) && !m_validator.haveSpentInputs(details.tx);
 }
 
 bool tx_memory_pool::fill_block_template(Block& block, size_t medianSize, size_t maxCumulativeSize, uint64_t, size_t& totalSize, uint64_t& fee) {

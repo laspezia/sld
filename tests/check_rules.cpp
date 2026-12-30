@@ -151,6 +151,13 @@ TEST("the reorganisation window works on a young chain") {
   CHECK(none.is_alternative_block_allowed(1018, 1000, 18));
   CHECK(!none.is_alternative_block_allowed(1019, 1000, 18));
   CHECK(none.is_alternative_block_allowed(1012, 1000, 12) && !none.is_alternative_block_allowed(1013, 1000, 12));
+
+  // A chain of a hundred blocks ends at the height 99: the checkpoint is still ahead, and another branch may lead to it
+  Checkpoints one(silent);
+  CHECK(one.add_checkpoint(100, std::string(64, 'a')));
+  CHECK(one.is_alternative_block_allowed(100, 99, 12) && one.is_alternative_block_allowed(100, 90, 12) && one.is_alternative_block_allowed(100, 100, 12));
+  CHECK(!one.is_alternative_block_allowed(101, 100, 12) && !one.is_alternative_block_allowed(101, 99, 12));
+  CHECK(one.is_alternative_block_allowed(102, 101, 12));
 }
 
 int main() {

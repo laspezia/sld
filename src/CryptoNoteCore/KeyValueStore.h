@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace leveldb {
 class Cache;
@@ -34,11 +35,23 @@ public:
   // Keys in [from, to) in order, until the visitor returns false
   void visit(std::string_view from, std::string_view to, const std::function<bool(std::string_view key, std::string_view value)>& visitor) const;
 
+  // What is changed after remember() can be taken back until forget(). Nothing may be committed between them.
+  void remember();
+  void takeBack();
+  void forget();
+
   void commit();
   size_t pendingBytes() const { return m_pendingBytes; }
 
 private:
   using Changes = std::map<std::string, std::optional<std::string>, std::less<>>;
+
+  // How a key was before: another change, or nothing if there was none
+  struct Former {
+    std::string key;
+    bool wasChanged;
+    std::optional<std::string> value;
+  };
 
   void change(std::string key, std::optional<std::string> value);
 
@@ -48,6 +61,9 @@ private:
   std::unique_ptr<leveldb::DB> m_table;
   Changes m_changes;
   size_t m_pendingBytes = 0;
+  bool m_isRemembering = false;
+  std::vector<Former> m_former;
+  size_t m_formerBytes = 0;
 };
 
 }

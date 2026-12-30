@@ -91,8 +91,8 @@ bool Checkpoints::is_alternative_block_allowed(uint32_t blockCount, uint32_t hei
     logger(ERROR, RED) << "Too late, dude, the train left " << blockCount - height << " blocks ago, rejected...";
     return false;
   }
-  // Not below the last checkpoint our chain has passed
-  const auto next = m_points.upper_bound(blockCount);
+  // Not below the last checkpoint our chain has passed. The first block has the height 0
+  const auto next = m_points.upper_bound(blockCount == 0 ? 0 : blockCount - 1);
   return next == m_points.begin() || std::prev(next)->first < height;
 }
 

@@ -79,7 +79,7 @@ public:
 
   bool checkTransactionInputs(const Transaction& tx, BlockInfo& maxUsedBlock) override;
   bool checkTransactionInputs(const Transaction& tx, BlockInfo& maxUsedBlock, BlockInfo& lastFailed) override;
-  bool haveSpentKeyImages(const Transaction& tx) override;
+  bool haveSpentInputs(const Transaction& tx) override;
   bool checkTransactionSize(size_t blobSize) override;
 
   // ---- What there is in the chain
@@ -235,6 +235,7 @@ private:
   bool importBlock(const BlockEntry& block, uint64_t offset, uint32_t bytes);
   bool pushBlock(const Block& block, block_verification_context& bvc);
   bool pushBlock(const Block& block, const std::vector<Transaction>& transactions, block_verification_context& bvc);
+  bool addBlock(const Block& block, const std::vector<Transaction>& transactions);
   void popBlock();
   void removeLastBlock();
   bool pushTransaction(BlockEntry& block, const Transaction& tx, const Crypto::Hash& hash);
@@ -257,7 +258,7 @@ private:
   bool checkTransactionInputs(const Transaction& tx, BlockInfo& maxUsedBlock, BlockInfo* tail);
   bool checkTransactionInputs(const Transaction& tx, uint32_t* maxUsedHeight = nullptr);
   bool checkKeyInput(const Transaction& tx, const Crypto::Hash& prefixHash, size_t number, uint32_t* maxUsedHeight);
-  bool checkMultisignatureInput(const Transaction& tx, const Crypto::Hash& prefixHash, size_t number);
+  bool checkMultisignatureInput(const Transaction& tx, const Crypto::Hash& prefixHash, size_t number, uint32_t* maxUsedHeight);
   bool checkTransactionOutputs(const Transaction& tx) const;
   std::optional<Ring> readRing(const KeyInput& input) const;
   bool isUnlocked(uint64_t unlockTime) const;

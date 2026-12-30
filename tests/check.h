@@ -34,7 +34,7 @@ struct Register {
 inline void that(bool ok, const char* text, const char* file, int line) {
   if (!ok) {
     ++failures();
-    std::cout << "    FAILED " << file << ':' << line << "  " << text << '\n';
+    std::cout << "    FAILED " << file << ':' << line << "  " << text << std::endl;
   }
 }
 
@@ -57,7 +57,7 @@ inline int run() {
       ++failures();
       std::cout << "    EXCEPTION " << e.what() << '\n';
     }
-    std::cout << (failures() == before ? "ok    " : "FAIL  ") << test.name << '\n';
+    std::cout << (failures() == before ? "ok    " : "FAIL  ") << test.name << std::endl;
   }
   std::cout << cases().size() << " cases, " << failures() << " failures\n";
   return failures() == 0 ? 0 : 1;

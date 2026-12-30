@@ -18,7 +18,7 @@ class AlwaysValid : public ITransactionValidator {
 public:
   bool checkTransactionInputs(const Transaction&, BlockInfo&) override { return true; }
   bool checkTransactionInputs(const Transaction&, BlockInfo&, BlockInfo&) override { return true; }
-  bool haveSpentKeyImages(const Transaction&) override { return false; }
+  bool haveSpentInputs(const Transaction&) override { return false; }
   bool checkTransactionSize(size_t) override { return true; }
 };
 

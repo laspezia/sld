@@ -462,6 +462,30 @@ void ChainStore::useMultisignature(uint64_t amount, uint32_t index, bool isUsed)
   m_index.put(key(MULTISIGNATURES, amount, index), pack(*position) + (isUsed ? '\1' : '\0'));
 }
 
+// ---- together
+
+ChainStore::Together::Together(ChainStore& store) :
+  m_store(store), m_blockCount(store.m_blockCount), m_transactionCount(store.m_transactionCount), m_end(store.m_end), m_freeFrom(store.m_freeFrom) {
+  m_store.m_index.remember();
+}
+
+ChainStore::Together::~Together() {
+  if (m_isKept) {
+    return;
+  }
+  m_store.m_index.takeBack();
+  m_store.m_blockCount = m_blockCount;
+  m_store.m_transactionCount = m_transactionCount;
+  m_store.m_end = m_end;
+  // A block may have been written to the file, but nobody knows of it
+  m_store.m_freeFrom = m_freeFrom;
+}
+
+void ChainStore::Together::keep() {
+  m_store.m_index.forget();
+  m_isKept = true;
+}
+
 // ---- disk
 
 void ChainStore::commit() {

@@ -65,10 +65,44 @@ void KeyValueStore::erase(std::string key) { change(std::move(key), std::nullopt
 
 void KeyValueStore::change(std::string key, std::optional<std::string> value) {
   const size_t bytes = key.size() + (value ? value->size() : 0) + RECORD_OVERHEAD;
-  const auto [place, added] = m_changes.insert_or_assign(std::move(key), std::move(value));
-  if (added) {
+  const auto present = m_changes.find(key);
+  if (m_isRemembering) {
+    m_former.push_back({key, present != m_changes.end(), present != m_changes.end() ? present->second : std::nullopt});
+  }
+  if (present != m_changes.end()) {
+    present->second = std::move(value);
+  } else {
+    m_changes.emplace(std::move(key), std::move(value));
     m_pendingBytes += bytes;
   }
+}
+
+void KeyValueStore::remember() {
+  forget();
+  m_isRemembering = true;
+  m_formerBytes = m_pendingBytes;
+}
+
+void KeyValueStore::takeBack() {
+  for (; !m_former.empty(); m_former.pop_back()) {
+    Former& former = m_former.back();
+    const auto place = m_changes.find(former.key);
+    if (place == m_changes.end()) {
+      continue;  // it was only going to be changed
+    }
+    if (former.wasChanged) {
+      place->second = std::move(former.value);
+    } else {
+      m_changes.erase(place);
+    }
+  }
+  m_pendingBytes = m_formerBytes;
+  forget();
+}
+
+void KeyValueStore::forget() {
+  m_isRemembering = false;
+  m_former.clear();
 }
 
 void KeyValueStore::visit(std::string_view from, std::string_view to,
@@ -105,6 +139,9 @@ void KeyValueStore::visit(std::string_view from, std::string_view to,
 }
 
 void KeyValueStore::commit() {
+  if (m_isRemembering) {
+    throw std::logic_error("The index of the chain: a half of a change must not be written");
+  }
   if (m_changes.empty()) {
     return;
   }

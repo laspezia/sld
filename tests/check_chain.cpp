@@ -142,6 +142,34 @@ TEST("a checkpoint that comes later leads the node off a wrong branch") {
   }
 }
 
+TEST("one block before a checkpoint a node can still leave a wrong branch") {
+  std::vector<BinaryArray> blocks;
+  std::map<uint32_t, Crypto::Hash> right;
+  clean();
+  {
+    Node node;
+    for (uint32_t height = 1; height <= 6; ++height) {
+      CHECK(check::mineInThePast(*node.node));
+      right[height] = node.tail();
+      Block block{};
+      CHECK(node.node->getBlockByHash(node.tail(), block));
+      blocks.push_back(toBinaryArray(block));
+    }
+  }
+  clean();
+  Node node({{5, right[5]}});
+  while (node.height() < 5) {
+    CHECK(check::mineInThePast(*node.node));
+  }
+  CHECK(!check::mineInThePast(*node.node) && node.height() == 5 && node.tail() != right[4]);
+  for (const BinaryArray& block : blocks) {
+    block_verification_context result{};
+    node.node->handle_incoming_block_blob(block, result, false, false);
+    CHECK(!result.m_verification_failed);
+  }
+  CHECK(node.height() == 7 && node.tail() == right[6]);
+}
+
 TEST("a crash leaves a whole chain") {
   clean();
   {

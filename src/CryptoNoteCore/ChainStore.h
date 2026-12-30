@@ -87,6 +87,26 @@ public:
   void popMultisignature(uint64_t amount);
   void useMultisignature(uint64_t amount, uint32_t index, bool isUsed);
 
+  // Several changes that make sense only together: unless keep() has been called, whatever the reason, all of them are taken back.
+  // Nothing may be committed meanwhile.
+  class Together {
+  public:
+    explicit Together(ChainStore& store);
+    ~Together();
+    Together(const Together&) = delete;
+    Together& operator=(const Together&) = delete;
+
+    void keep();
+
+  private:
+    ChainStore& m_store;
+    const uint32_t m_blockCount;
+    const uint64_t m_transactionCount;
+    const uint64_t m_end;
+    const uint64_t m_freeFrom;
+    bool m_isKept = false;
+  };
+
   // ---- disk
   // Only between blocks: what is written must be a whole chain. commitIfTime() does it when enough has gathered.
   void commit();

@@ -1,4 +1,15 @@
 Fluorine version:
+ Build #786
+  - IMPORTANT, daemon: two more holes are closed. A block with an honest proof of work and something wrong inside could stop a node:
+      one kind of a wrong payment to the miner brought the program down;
+      after a payment that spends what has been made in the same block the node refused every block that came later, for ever.
+    All the programs before have them. The rules of the network are the same, such blocks were never taken. If a node of an older build has
+    stopped at some height and refuses everything, delete the folder "index" next to chain.data after the update, it will be made again;
+  - daemon: a block goes into the chain as a whole or leaves nothing behind, whatever happens inside;
+  - daemon: after blocks have been taken off, or when somebody else has spent a coin that needs a signature, the miner could work on a block the
+    node itself would refuse;
+  - daemon: one block before a new checkpoint a node on a wrong branch could not leave it;
+  - daemon: get_blockchain_settings told random bytes of the memory in eight fields, and a question without some field was read with random ones;
  Build #785
   - IMPORTANT, daemon: two holes are closed, by each of them any neighbour could bring a node down with one message, without mining anything:
       a block inside a block of another coin whose payment to the miner has more signatures than outputs was written past the end of the memory;
