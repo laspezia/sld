@@ -200,6 +200,24 @@ public:
   mutable CORE_SYNC_DATA sync{1, {}};
 };
 
+// What a command shows on the screen, line by line
+template <typename Command>
+std::vector<std::string> shownBy(Command command) {
+  std::ostringstream screen;
+  std::streambuf* const usual = std::cout.rdbuf(screen.rdbuf());
+  command();
+  std::cout.rdbuf(usual);
+  // On Linux the colours are in the text
+  std::istringstream lines(std::regex_replace(screen.str(), std::regex("\x1b\\[[0-9;]*m"), ""));
+  std::vector<std::string> rows;
+  for (std::string row; std::getline(lines, row);) {
+    rows.push_back(row);
+  }
+  return rows;
+}
+
+const std::vector<std::string> ADDRESSES{"1.2.3.4", "255.255.255.255", "fd00::1", "2001:db8:1234:5678:9abc:def0:1234:5678"};
+
 const uint64_t SIGNATURE = 0x0101010101012101ull;
 
 }  // namespace
@@ -570,11 +588,10 @@ TEST("the list of connections keeps its columns whatever the addresses are") {
     }
     std::vector<std::pair<CryptoNoteConnectionContext, PeerIdType>> list;
   };
-  const std::vector<std::string> addresses{"1.2.3.4", "255.255.255.255", "::1", "2001:db8:1234:5678:9abc:def0:1234:5678"};
   Neighbours neighbours;
-  for (size_t i = 0; i < addresses.size(); ++i) {
+  for (size_t i = 0; i < ADDRESSES.size(); ++i) {
     CryptoNoteConnectionContext context;
-    context.m_remote = {*IpAddress::parse(addresses[i]), 65535};
+    context.m_remote = {*IpAddress::parse(ADDRESSES[i]), 65535};
     context.m_is_income = i % 2 == 0;
     context.m_started = time(nullptr) - (i == 0 ? 0 : 99999999);
     context.m_remote_blockchain_height = i == 0 ? 0 : 99999999;
@@ -584,33 +601,46 @@ TEST("the list of connections keeps its columns whatever the addresses are") {
 
   Node node(45711);
   node.protocol.set_p2p_endpoint(&neighbours);
-  std::ostringstream screen;
-  std::streambuf* const usual = std::cout.rdbuf(screen.rdbuf());
-  node.protocol.log_connections();
-  std::cout.rdbuf(usual);
+  std::vector<std::string> rows = shownBy([&] { node.protocol.log_connections(); });
   node.protocol.set_p2p_endpoint(&node.server);
-
-  // On Linux the colours are in the text
-  const std::string text = std::regex_replace(screen.str(), std::regex("\x1b\\[[0-9;]*m"), "");
-  std::vector<std::string> rows;
-  std::istringstream lines(text);
-  for (std::string row; std::getline(lines, row);) {
-    if (row.starts_with("InOut") || row.starts_with("[")) {
-      rows.push_back(row);
-    }
-  }
-  CHECK(rows.size() == addresses.size() + 1);
+  std::erase_if(rows, [](const std::string& row) { return !row.starts_with("InOut") && !row.starts_with("["); });
+  CHECK(rows.size() == ADDRESSES.size() + 1);
   const size_t place = rows.at(0).find("Remote Host");
   CHECK(place != std::string::npos && rows[0].ends_with("Remote Host"));
-  for (size_t i = 0; i < addresses.size(); ++i) {
+  for (size_t i = 0; i < ADDRESSES.size(); ++i) {
     const std::string& row = rows.at(i + 1);
-    CHECK(row.substr(place) == System::endpointToString(*IpAddress::parse(addresses[i]), 65535));
+    CHECK(row.substr(place) == System::endpointToString(*IpAddress::parse(ADDRESSES[i]), 65535));
     CHECK(row[place - 1] == ' ' && row.size() < 120);
     CHECK(row.find('\t') == std::string::npos);
     for (const char* name : {"Peer id", "Alive, s", "Height", "State"}) {
       const size_t column = rows[0].find(name);
       CHECK(row[column - 1] == ' ' && row[column] != ' ');
     }
+  }
+}
+
+TEST("the list of known nodes keeps its columns whatever the addresses are") {
+  Node node(45711);
+  PeerlistManager& peers = node.server.getPeerlistManager();
+  const uint64_t now = static_cast<uint64_t>(time(nullptr));
+  const std::vector<PeerIdType> ids{0, 1, 0x123456789abcdef, ~PeerIdType(0)};
+  const std::vector<uint64_t> seen{0, now, now - 99999999, 1};
+  for (size_t i = 0; i < ADDRESSES.size(); ++i) {
+    peers.addWhite({{*IpAddress::parse(ADDRESSES[i]), 65535}, ids[i], seen[i]});
+  }
+  std::vector<std::string> rows = shownBy([&] { node.server.log_peerlist(); });
+  for (const std::string& address : ADDRESSES) {
+    peers.remove({*IpAddress::parse(address), 65535});  // not to call them
+  }
+  std::erase_if(rows, [](const std::string& row) { return row.find("seen: ") == std::string::npos; });
+  CHECK(rows.size() == ADDRESSES.size());
+  std::vector<std::string> shown;
+  for (const std::string& row : rows) {
+    CHECK(row.find("seen: ") == 18 && row[17] == ' ' && row[43] == ' ' && row[44] != ' ' && row.size() < 100);
+    shown.push_back(row.substr(44));
+  }
+  for (const std::string& address : ADDRESSES) {
+    CHECK(std::count(shown.begin(), shown.end(), System::endpointToString(*IpAddress::parse(address), 65535)) == 1);
   }
 }
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <iomanip>
 #include <memory>
 #include <sstream>
 
@@ -58,12 +59,14 @@ size_t random_index(size_t max_index) {
   return x * x * x / (max_index * max_index);
 }
 
+// The address goes last: its length is anything, and nothing after it has to be aligned
 std::string print_peerlist_to_string(const std::vector<PeerlistEntry>& peers) {
   const uint64_t now = static_cast<uint64_t>(time(nullptr));
-  std::stringstream ss;
+  std::ostringstream ss;
+  ss << std::left;
   for (const PeerlistEntry& peer : peers) {
-    ss << std::hex << peer.id << std::dec << '\t' << peer.adr << " \tseen: "
-       << (peer.last_seen == 0 ? std::string("never") : Common::timeIntervalToString(now - std::min(now, peer.last_seen))) << std::endl;
+    const std::string seen = peer.last_seen == 0 ? "never" : Common::timeIntervalToString(now - std::min(now, peer.last_seen));
+    ss << std::setw(18) << std::hex << peer.id << std::dec << std::setw(26) << "seen: " + seen << peer.adr << std::endl;
   }
   return ss.str();
 }
