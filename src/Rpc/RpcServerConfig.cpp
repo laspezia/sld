@@ -14,11 +14,11 @@ namespace CryptoNote {
     const std::string DEFAULT_RPC_IP = "127.0.0.1";
     const uint16_t DEFAULT_RPC_PORT = RPC_DEFAULT_PORT;
 
-    const command_line::arg_descriptor<std::string> arg_rpc_bind_ip = { "rpc-bind-ip", "", DEFAULT_RPC_IP };
-    const command_line::arg_descriptor<uint16_t> arg_rpc_bind_port = { "rpc-bind-port", "", DEFAULT_RPC_PORT };
+    const command_line::arg_descriptor<std::string> arg_rpc_bind_ip = { "rpc-bind-ip", "Address to serve wallets and other programs at", DEFAULT_RPC_IP };
+    const command_line::arg_descriptor<uint16_t> arg_rpc_bind_port = { "rpc-bind-port", "Port for wallets and other programs", DEFAULT_RPC_PORT };
     const command_line::arg_descriptor<bool> arg_public_node {"public", "Prevent insecure commands at public nodes", false};
     const command_line::arg_descriptor<std::string> arg_rpc_user = { "rpc-user", "Name to ask from those who use RPC", "" };
-    const command_line::arg_descriptor<std::string> arg_rpc_password = { "rpc-password", "Password to ask from those who use RPC. Wallets cannot send it yet", "" };
+    const command_line::arg_descriptor<std::string> arg_rpc_password = { "rpc-password", "Password to ask from those who use RPC. A wallet sends it: --daemon-address name:password@host:port", "" };
     const command_line::arg_descriptor<std::string> arg_rpc_allow_origin = { "rpc-allow-origin", "Site whose pages may use RPC from a browser, * for any. Any for a public node, none otherwise", "" };
   }
 

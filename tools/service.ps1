@@ -1,4 +1,4 @@
-﻿# service.ps1 - puts the node and the wallet into Windows as services on a test chain, looks at them, stops them, takes them out. Run it as
+﻿# service.ps1 - puts two nodes and the wallet into Windows as services on a test chain, looks at them, stops them, takes them out. Run it as
 # administrator. It touches neither the real chain nor the real network. If one of the services is installed already, the script refuses to work.
 param(
 	[string]$Bin = "$PSScriptRoot\..",
@@ -9,7 +9,7 @@ $source = Get-ChildItem $Bin -Filter slddsvc.exe | Select-Object -First 1
 $walletSource = Get-ChildItem $Bin -Filter sldw.exe | Select-Object -First 1
 if (-not $source -or -not $walletSource) { throw "there is no slddsvc.exe or sldw.exe in $Bin, name the folder: -Bin <folder>" }
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'run it as administrator' }
-if (Get-Service slddsvc, sldwsvc -ErrorAction SilentlyContinue) { throw 'the service is installed already, nothing has been touched' }
+if (Get-Service slddsvc, slddsvc-two, sldwsvc -ErrorAction SilentlyContinue) { throw 'the service is installed already, nothing has been touched' }
 
 $dir = Join-Path $env:ProgramData ('soldo-service-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 [void](New-Item -ItemType Directory "$dir\the program", "$dir\the chain", "$dir\the wallet")
@@ -21,8 +21,8 @@ $options = '--testnet', '--data-dir', "$dir\the chain", '--p2p-bind-ip=127.0.0.1
 $script:failed = 0
 
 function Test-That([bool]$Ok, [string]$What) { if ($Ok) { "ok    $What" } else { $script:failed++; "FAIL  $What" } }
-function Get-Height { try { (Invoke-RestMethod "http://127.0.0.1:$($Port + 1)/getheight" -Method Post -Body '{}' -TimeoutSec 3).height } catch { 0 } }
-function Invoke-Program { $ErrorActionPreference = 'Continue'; & $exe @args | ForEach-Object { "      $_" }; if ($LASTEXITCODE) { "      code $LASTEXITCODE" } }
+function Get-Height([int]$Rpc = $Port + 1) { try { (Invoke-RestMethod "http://127.0.0.1:$Rpc/getheight" -Method Post -Body '{}' -TimeoutSec 3).height } catch { 0 } }
+function Invoke-Program { $ErrorActionPreference = 'Continue'; & $exe @args 2>&1 | ForEach-Object { "      $_" }; if ($LASTEXITCODE) { "      code $LASTEXITCODE" } }
 
 function Invoke-Sldw { $ErrorActionPreference = 'Continue'; '' | & $sldw @args 2>&1 | ForEach-Object { "      $_" }; if ($LASTEXITCODE) { "      code $LASTEXITCODE" } }
 function Invoke-Shop([string]$Method) {
@@ -45,6 +45,40 @@ try {
 	Test-That ([bool](Select-String -Path "$dir\the chain\slddsvc.log" -Pattern 'Node stopped' -Quiet)) 'has closed the chain before that'
 	Invoke-Program start
 	Test-That ((Get-Service slddsvc).Status -eq 'Running' -and (Get-Height) -ge 1) 'starts again'
+
+	# One more node in a folder of its own. At first its owner has forgotten to give the service a name
+	[void](New-Item -ItemType Directory "$dir\the second program")
+	Copy-Item $source.FullName "$dir\the second program"
+	$two = "$dir\the second program\sldd.conf"
+	$settings = @('testnet = true', "data-dir = $dir\the second chain", 'p2p-bind-ip = 127.0.0.1', "p2p-bind-port = $($Port + 10)", "rpc-bind-port = $($Port + 11)", 'no-upnp = true')
+	[IO.File]::WriteAllLines($two, $settings)
+	$first = $exe
+	$exe = "$dir\the second program\slddsvc.exe"
+	$said = "$(Invoke-Program install)"
+	Test-That ($said -match 'is installed already and works' -and $said -match 'the program\\slddsvc\.exe' -and $said -match 'service-name') 'a second node with the same name is refused, it is told whose the name is and what to change'
+	Test-That ("$(Invoke-Program stop)$(Invoke-Program uninstall)$(Invoke-Program start)$(Invoke-Program status)" -match '(belongs to another program.*){4}' -and (Get-Height) -ge 1) 'and it cannot stop or take out the first one'
+
+	# The settings lie where the account of a service sees nothing until it is given the right
+	[IO.File]::WriteAllLines($two, $settings + 'service-name = slddsvc-two')
+	$acl = Get-Acl $two
+	$acl.SetAccessRuleProtection($true, $false)
+	foreach ($who in 'S-1-5-32-544', 'S-1-5-18') { $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier $who), 'FullControl', 'Allow'))) }
+	Set-Acl $two $acl
+	Invoke-Program install
+	$second = Get-CimInstance Win32_Service -Filter "Name='slddsvc-two'"
+	Test-That ($null -ne $second -and $second.State -eq 'Running' -and $second.StartName -eq 'NT SERVICE\slddsvc-two') "with a name of its own it works as $($second.StartName)"
+	Test-That ((Get-Height ($Port + 11)) -ge 1 -and (Get-Height) -ge 1) 'both answer wallets'
+	Test-That ("$(Invoke-Program status)" -match 'slddsvc-two.*the second chain') 'its status tells of its own name and chain'
+	Test-That ("$(Invoke-Program start)" -match 'started already' -and @(Get-Process slddsvc).Count -eq 2) 'what works already is not started once more'
+	Invoke-Program stop
+	Test-That ((Get-Service slddsvc-two).Status -eq 'Stopped' -and (Get-Service slddsvc).Status -eq 'Running') 'one is stopped, the other one works'
+	$exe = $first
+	Test-That ("$(Invoke-Program status --config-file $two)" -match 'belongs to another program' -and "$(Invoke-Program status --service-name slddsvc)" -match 'the chain') 'the service can be named in the command line too'
+	$exe = "$dir\the second program\slddsvc.exe"
+	Invoke-Program uninstall
+	$exe = $first
+	Test-That (-not (Get-Service slddsvc-two -ErrorAction SilentlyContinue) -and (Get-Service slddsvc).Status -eq 'Running') 'one is taken out, the other one is left'
+	Test-That (-not ((Get-Acl $two).Access | Where-Object { "$($_.IdentityReference)" -match 'slddsvc|S-1-5-80' })) 'its right to the settings is taken back'
 
 	$node = '--testnet', "--daemon-address=127.0.0.1:$($Port + 1)"
 	Invoke-Sldw @node "--generate-new-wallet=$wallet" '--password=my secret' | Out-Null
@@ -74,6 +108,8 @@ try {
 	Test-That ((Get-Service slddsvc).Status -eq 'Running') 'has been raised after a fall'
 } finally {
 	if (Get-Service sldwsvc -ErrorAction SilentlyContinue) { Invoke-Sldw service uninstall }
+	if ($first) { $exe = $first }
+	if (Get-Service slddsvc-two -ErrorAction SilentlyContinue) { & "$dir\the second program\slddsvc.exe" uninstall }
 	Invoke-Program uninstall
 	Start-Sleep 1
 	Test-That (-not (Get-Service slddsvc -ErrorAction SilentlyContinue)) 'taken out'

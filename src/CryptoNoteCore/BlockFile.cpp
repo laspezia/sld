@@ -77,7 +77,7 @@ BlockFile::BlockFile(const std::filesystem::path& path) :
     FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr)) {
   if (m_file == INVALID_HANDLE_VALUE) {
     if (::GetLastError() == ERROR_SHARING_VIOLATION) {
-      throw std::runtime_error("another daemon already works with this chain, it has to be stopped first");
+      throw std::runtime_error("another daemon already works with this chain. Stop it, or give this one a chain of its own: data-dir");
     }
     fail("cannot open");
   }

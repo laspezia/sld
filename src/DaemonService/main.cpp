@@ -1,6 +1,7 @@
 // slddsvc - the node as a Windows service: it starts together with Windows, before anybody logs in, and has no window.
 // It uses the same chain and the same sldd.conf as the console program; only one of them can work with a chain at a time.
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -70,13 +71,41 @@ WindowsService::Places places(const std::vector<std::string>& options) {
   WindowsService::Places result;
   result.folder = std::filesystem::absolute(found.dataFolder).lexically_normal().string();
   result.log = found.logFile;
-  const std::filesystem::path near = std::filesystem::path(WindowsService::programPath()).parent_path();
-  for (const char* name : {"sldd.conf", "checkpoints.txt"}) {
-    if (std::filesystem::exists(near / name)) {
-      result.files.push_back((near / name).string());
+  result.files = found.files;
+  return result;
+}
+
+// The part of the command line that tells which service is meant, when it is not the one from sldd.conf next to the program
+std::vector<std::string> whichService(const std::vector<std::string>& options) {
+  std::vector<std::string> result;
+  for (size_t i = 0; i < options.size(); ++i) {
+    for (const std::string option : {"--config-file", "--service-name"}) {
+      if (options[i] == option && i + 1 < options.size()) {
+        result.push_back(options[i]);
+        result.push_back(options[++i]);
+        break;
+      }
+      if (options[i].starts_with(option + "=")) {
+        result.push_back(options[i]);
+        break;
+      }
     }
   }
   return result;
+}
+
+void nameService(WindowsService::Service& service, const std::vector<std::string>& options, const std::vector<std::string>& which) {
+  const std::string name = placesOf(options).serviceName;
+  if (name.empty() || name.size() > 64 || !std::all_of(name.begin(), name.end(), [](unsigned char c) { return c < 128 && (std::isalnum(c) || c == '-' || c == '_'); })) {
+    throw std::runtime_error("service-name: expected up to 64 latin letters, digits, - and _ instead of '" + name + "'");
+  }
+  if (name != service.name) {
+    service.title += " (" + name + ")";
+    service.name = name;
+  }
+  for (const std::string& word : which) {
+    service.tail += word.find(' ') == std::string::npos ? " " + word : " '" + word + "'";
+  }
 }
 
 void help() {
@@ -86,6 +115,8 @@ void help() {
     "  slddsvc start, slddsvc stop\n"
     "  slddsvc status             what it is doing, where the chain and the log are\n"
     "  slddsvc run [options]      the same without installing, to try. Ctrl+C stops it\n\n"
+    "Several nodes on one computer: each one in a folder of its own, and in the sldd.conf of each a name of its own, service-name = slddsvc2.\n"
+    "If the settings file is another one, name it in every command: slddsvc status --config-file D:\\Soldo\\two.conf\n\n"
     "Everything but status and run needs the rights of an administrator. The settings are read from sldd.conf next to the program.\n"
     "Only one program can work with a chain: stop sldd before that." << std::endl;
 }
@@ -100,7 +131,8 @@ int main(int argc, char* argv[]) {
   service.who = "The node";
   service.call = "slddsvc";
   service.words = {"run"};
-  service.advice = "Most often another sldd works with the same chain";
+  service.advice = "Most often another sldd works with the same chain or has the same ports";
+  service.another = "If this has to be one more node, give it a name of its own in its settings: service-name";
   service.work = work;
   service.prepare = prepare;
   service.places = places;
@@ -111,8 +143,18 @@ int main(int argc, char* argv[]) {
 
   try {
     const std::string command = argc > 1 ? argv[1] : "";
+    std::vector<std::string> options(argv + std::min(argc, 2), argv + argc);
+    const std::vector<std::string> which = whichService(options);
+    if (command == "install") {
+      nameService(service, options, which);
+    } else if (command == "uninstall" || command == "start" || command == "stop" || command == "status") {
+      nameService(service, which, which);
+      if (options == which) {
+        options.clear();
+      }
+    }
     int exitCode = 0;
-    if (WindowsService::execute(service, command, std::vector<std::string>(argv + std::min(argc, 2), argv + argc), exitCode)) {
+    if (WindowsService::execute(service, command, options, exitCode)) {
       return exitCode;
     }
     help();

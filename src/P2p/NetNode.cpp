@@ -228,19 +228,23 @@ bool NodeServer::init(const NetNodeConfig& config) {
 
 void NodeServer::listen(const std::string& bindIp, uint16_t port) {
   m_listeningPort = port;
-  if (const auto address = System::IpAddress::parse(bindIp)) {
-    m_listener = System::TcpListener(m_dispatcher, *address, port);
-    logger(INFO, BRIGHT_GREEN) << "Net service bound on " << System::endpointToString(*address, port);
-    return;
-  }
-
   try {
-    m_listener = System::TcpListener(m_dispatcher, System::IpAddress(), port);
-    logger(INFO, BRIGHT_GREEN) << "Net service bound on port " << port << ", IPv6 and IPv4";
+    if (const auto address = System::IpAddress::parse(bindIp)) {
+      m_listener = System::TcpListener(m_dispatcher, *address, port);
+      logger(INFO, BRIGHT_GREEN) << "Net service bound on " << System::endpointToString(*address, port);
+      return;
+    }
+    try {
+      m_listener = System::TcpListener(m_dispatcher, System::IpAddress(), port);
+      logger(INFO, BRIGHT_GREEN) << "Net service bound on port " << port << ", IPv6 and IPv4";
+    } catch (const std::exception& e) {
+      logger(DEBUGGING) << "No IPv6 here: " << e.what();
+      m_listener = System::TcpListener(m_dispatcher, System::IpAddress::fromV4(0), port);
+      logger(INFO, BRIGHT_GREEN) << "Net service bound on port " << port << ", IPv4";
+    }
   } catch (const std::exception& e) {
-    logger(DEBUGGING) << "No IPv6 here: " << e.what();
-    m_listener = System::TcpListener(m_dispatcher, System::IpAddress::fromV4(0), port);
-    logger(INFO, BRIGHT_GREEN) << "Net service bound on port " << port << ", IPv4";
+    throw std::runtime_error("Cannot listen to other nodes at port " + std::to_string(port) + ". Most often another node has it already, then give this one "
+      "a port of its own: p2p-bind-port. (" + e.what() + ")");
   }
 }
 

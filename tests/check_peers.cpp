@@ -290,6 +290,35 @@ TEST("an old node understands the answer and gets IPv4 nodes only") {
   CHECK(full.peers.size() == 2);
 }
 
+// It would take half of the neighbours of the other one, and nobody would know why
+TEST("two nodes do not share a port, the second one tells which setting to change") {
+  {
+    Node node(45711, {}, {}, "");
+    CHECK(node.started);
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "soldo-check-peers-second";
+    std::filesystem::create_directories(folder);
+    for (const char* where : {"", "127.0.0.1"}) {
+      NetNodeConfig config;
+      config.setTestnet(true);
+      config.setBindIp(where);
+      config.setBindPort(node.port);
+      config.setConfigFolder(folder.string());
+      config.setP2pStateFilename("p2p.data");
+      std::string said;
+      try {
+        NodeServer(*dispatcher, node.protocol, silent).init(config);
+      } catch (const std::exception& e) {
+        said = e.what();
+      }
+      CHECK(said.find("45711") != std::string::npos && said.find("p2p-bind-port") != std::string::npos);
+    }
+    std::filesystem::remove_all(folder);
+  }
+  // The port is free again at once
+  Node node(45711, {}, {}, "");
+  CHECK(node.started);
+}
+
 TEST("garbage closes the connection") {
   Node node(45711, {}, quick());
   Stranger garbage(node);

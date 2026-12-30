@@ -13,6 +13,7 @@ work is a variant of CryptoNight.
 | English | По-русски |
 |---|---|
 | [How to start: the node, the wallet, building](https://github.com/laspezia/DOC/blob/main/SLD-Start-EN.md) | [С чего начать: узел, кошелёк, сборка](https://github.com/laspezia/DOC/blob/main/SLD-Start-RU.md) |
+| [The settings of sldd, several nodes on one computer](https://github.com/laspezia/DOC/blob/main/settings-sldd-EN.md) | [Настройки sldd, несколько узлов на одном компьютере](https://github.com/laspezia/DOC/blob/main/settings-sldd-RU.md) |
 | [Payments: the wallet for shops and exchanges](https://github.com/laspezia/DOC/blob/main/payments-quick-start-EN.md) | [Платежи: кошелёк для магазинов и бирж](https://github.com/laspezia/DOC/blob/main/payments-quick-start-RU.md) |
 | [The node by HTTP](https://github.com/laspezia/DOC/blob/main/api-http-EN.md) | [Узел по HTTP](https://github.com/laspezia/DOC/blob/main/api-http-RU.md) |
 | [The node by JSON-RPC](https://github.com/laspezia/DOC/blob/main/api-json-EN.md) | [Узел по JSON-RPC](https://github.com/laspezia/DOC/blob/main/api-json-RU.md) |

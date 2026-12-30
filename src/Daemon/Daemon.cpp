@@ -49,13 +49,14 @@ namespace po = Common::ProgramOptions;
 
 namespace
 {
-  const command_line::arg_descriptor<std::string> arg_config_file = {"config-file", "Settings file. By default sldd.conf next to the program, then sld.ini in the data directory", ""};
+  const command_line::arg_descriptor<std::string> arg_config_file = {"config-file", "Settings file, for example when one program works as several nodes. By default sldd.conf next to the program, then sld.ini in the data directory", ""};
   const command_line::arg_descriptor<std::string> arg_checkpoints = {"checkpoints", "File with checkpoints that came after this program. By default checkpoints.txt next to the program", ""};
   const command_line::arg_descriptor<uint32_t>    arg_rollback    = {"rollback", "Take so many last blocks off the chain, they will come from the network again", 0};
   const command_line::arg_descriptor<bool>        arg_os_version  = {"os-version", ""};
-  const command_line::arg_descriptor<std::string> arg_log_file    = {"log-file", "", ""};
-  const command_line::arg_descriptor<int>         arg_log_level   = {"log-level", "", 2}; // info level
+  const command_line::arg_descriptor<std::string> arg_log_file    = {"log-file", "By default the name of the program or of the file from --config-file with .log, next to it", ""};
+  const command_line::arg_descriptor<int>         arg_log_level   = {"log-level", "0 - errors only, 1 - warnings, 2 - what is going on, 3 - details, 4 - everything", 2}; // info level
   const command_line::arg_descriptor<bool>        arg_console     = {"no-console", "Disable daemon console commands"};
+  const command_line::arg_descriptor<std::string> arg_service_name = {"service-name", "Name of the Windows service, only slddsvc looks at it. Several nodes as services need different ones", "slddsvc"};
   const command_line::arg_descriptor<bool>        arg_below_minimum = {"below-minimum", "Mine without other nodes too, and do not throw away the last blocks when there are "
     "no other nodes and the network has less than 1 KH/s, or 4 KH/s after the fork. For the one who starts a network or keeps the last node of it", false};
   const command_line::arg_descriptor<bool>        arg_testnet_on  = {"testnet", "Used to deploy test nets. Checkpoints and hardcoded seeds are ignored, "
@@ -92,13 +93,23 @@ JsonValue buildLoggerConfiguration(Level level, const std::string& logfile, bool
 const char SETTINGS_TEMPLATE[] = R"(# Settings of the Soldo daemon. Remove the # to change something, restart the daemon after that.
 # The same names work in the command line with two dashes in front, and there they are stronger.
 
-# Where the chain is
+# Several nodes on one computer: each needs a chain and two ports of its own, that is data-dir, p2p-bind-port and rpc-bind-port. Put each
+# into a folder of its own with a file like this one, or start them so: sldd --config-file D:\Soldo\two.conf
+# All of it is told at https://github.com/laspezia/DOC
+
+# Where the chain is. The whole path: a short one is counted from the folder the program is started in
 #data-dir = D:\Soldo
+
+# The name of the Windows service, only slddsvc looks at it. Several nodes as services need different names
+#service-name = slddsvc2
 
 # Nodes to connect to, a line for each: address or name with the port, [address]:port for IPv6
 #add-peer = node.example:33711
 #add-peer = 192.0.2.1:33711
 #add-peer = [2001:db8::1]:33711
+
+# Nodes to stay connected to
+#add-priority-node = node.example:33711
 
 # Talk only to these nodes and nobody else
 #add-exclusive-node = node.example:33711
@@ -118,6 +129,8 @@ const char SETTINGS_TEMPLATE[] = R"(# Settings of the Soldo daemon. Remove the #
 #no-upnp = true
 # Do not tell the others how to reach this node
 #hide-my-port = true
+# Take addresses of home networks from any node. Without it only a node of the same network is believed
+#allow-local-ip = true
 
 # Port for wallets. Only the programs on this computer can reach it while the address is 127.0.0.1
 #rpc-bind-port = 33712
@@ -126,7 +139,7 @@ const char SETTINGS_TEMPLATE[] = R"(# Settings of the Soldo daemon. Remove the #
 #public = true
 # Site whose pages may use this node from a browser, * for any
 #rpc-allow-origin = https://explorer.example
-# Ask for a name and a password. Wallets cannot send them yet
+# Ask for a name and a password. A wallet sends them: sldw --daemon-address name:password@host:port
 #rpc-user = name
 #rpc-password = password
 
@@ -143,6 +156,14 @@ const char SETTINGS_TEMPLATE[] = R"(# Settings of the Soldo daemon. Remove the #
 # Mine to this address
 #start-mining = L...
 #mining-threads = 1
+# Texts for the blocks you mine: a file with a line for each, in base64
+#extra-messages-file = D:\Soldo\texts.txt
+
+# Threads to check new blocks with while the node is catching up, 0 - a half of the processor
+#check-threads = 0
+
+# A network of its own for tests, with a data-dir of its own. The wallet needs --testnet too
+#testnet = true
 )";
 //----------------------------------------------------------------------------------------------------------------------
 std::filesystem::path findSettings(const std::filesystem::path& programFolder, const std::filesystem::path& dataFolder) {
@@ -194,6 +215,7 @@ bool readOptions(int argc, char* argv[], po::variables_map& vm, std::string& set
   command_line::add_arg(desc_cmd_sett, arg_log_file);
   command_line::add_arg(desc_cmd_sett, arg_log_level);
   command_line::add_arg(desc_cmd_sett, arg_console);
+  command_line::add_arg(desc_cmd_sett, arg_service_name);
   command_line::add_arg(desc_cmd_sett, arg_testnet_on);
   command_line::add_arg(desc_cmd_sett, arg_below_minimum);
 
@@ -204,6 +226,8 @@ bool readOptions(int argc, char* argv[], po::variables_map& vm, std::string& set
 
   po::options_description desc_options("Allowed options");
   desc_options.add(desc_cmd_only).add(desc_cmd_sett);
+  // "--se" in an old script goes on being seed-node
+  desc_options.onlyInFull({arg_service_name.name});
 
   return command_line::handle_error_helper(desc_options, [&]()
   {
@@ -222,8 +246,13 @@ bool readOptions(int argc, char* argv[], po::variables_map& vm, std::string& set
     if (config.empty()) {
       config = findSettings(std::filesystem::path(argv[0]).parent_path(), command_line::get_arg(vm, command_line::arg_data_dir));
     } else if (!std::filesystem::exists(config)) {
+      if (std::ofstream file(config); file << SETTINGS_TEMPLATE) {
+        throw std::runtime_error("There was no settings file " + config.string() + ". It has been made now, nothing is set in it yet. A second node on this "
+          "computer needs its own data-dir, p2p-bind-port and rpc-bind-port: write them there and start again");
+      }
       throw std::runtime_error("no settings file " + config.string());
     }
+
     if (!config.empty()) {
       std::ifstream file(config);
       po::store(po::parse_config_file(file, desc_cmd_sett), vm);
@@ -240,6 +269,11 @@ std::string findLogFile(const po::variables_map& vm, const char* program, bool i
   const std::string folder = isService ? Common::NativePathToGeneric(command_line::get_arg(vm, command_line::arg_data_dir)) : Common::GetPathDirectory(module);
   const std::string named = Common::NativePathToGeneric(command_line::get_arg(vm, arg_log_file));
   if (named.empty()) {
+    // One program and several files are several nodes, and each has a log of its own
+    const std::string config = Common::NativePathToGeneric(command_line::get_arg(vm, arg_config_file));
+    if (!isService && !config.empty()) {
+      return Common::ReplaceExtenstion(config, ".log");
+    }
     return isService ? Common::CombinePath(folder, Common::ReplaceExtenstion(std::filesystem::path(program).filename().string(), ".log")) : Common::ReplaceExtenstion(module, ".log");
   }
   return Common::HasParentPath(named) ? named : Common::CombinePath(folder, named);
@@ -251,7 +285,17 @@ DaemonPlaces findDaemonPlaces(int argc, char* argv[]) {
   if (!readOptions(argc, argv, vm, settingsFile)) {
     throw std::runtime_error("the options are wrong");
   }
-  return {command_line::get_arg(vm, command_line::arg_data_dir), !vm[command_line::arg_data_dir.name].defaulted(), findLogFile(vm, argv[0], true)};
+  DaemonPlaces places{command_line::get_arg(vm, command_line::arg_data_dir), !vm[command_line::arg_data_dir.name].defaulted(), findLogFile(vm, argv[0], true),
+    command_line::get_arg(vm, arg_service_name), {}};
+  const std::filesystem::path program = std::filesystem::path(argv[0]).parent_path();
+  const std::string checkpoints = command_line::get_arg(vm, arg_checkpoints);
+  for (const std::filesystem::path& file : {settingsFile.empty() ? program / (std::string(CRYPTONOTE_TICKER) + "d.conf") : std::filesystem::path(settingsFile),
+         checkpoints.empty() ? program / "checkpoints.txt" : std::filesystem::path(checkpoints)}) {
+    if (std::filesystem::exists(file)) {
+      places.files.push_back(std::filesystem::absolute(file).string());
+    }
+  }
+  return places;
 }
 //----------------------------------------------------------------------------------------------------------------------
 // Whoever wants to stop the node does it through this: the node may be starting anew just then, and there is nothing to stop.

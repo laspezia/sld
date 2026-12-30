@@ -28,6 +28,10 @@ struct Service {
   std::string who;
   // How it is called: "slddsvc", "sldw service"
   std::string call;
+  // What has to follow the command to mean this very service: " --config-file D:\two.conf". Nothing if there is only one
+  std::string tail;
+  // What to do if the name is taken by another copy of the program
+  std::string another;
   // What stands before the options in the command line of the service: "run", "service run"
   std::vector<std::string> words;
   // What usually hinders the start

@@ -37,6 +37,14 @@ namespace System
 
         LPFN_ACCEPTEX acceptEx = nullptr;
 
+        // Otherwise another program may listen at the same port of another address, and even of the other family: two nodes would share
+        // the port and the neighbours, and neither would know.
+        bool keepForOurselves(SOCKET listener)
+        {
+            const BOOL yes = TRUE;
+            return setsockopt(listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&yes), sizeof yes) == 0;
+        }
+
     } // namespace
 
     TcpListener::TcpListener(): dispatcher(nullptr) {}
@@ -54,6 +62,10 @@ namespace System
         else
         {
             if (addressData.family() == AF_INET6 && address.isAny() && !acceptBothFamilies(listener))
+            {
+                message = "setsockopt failed, " + errorMessage(WSAGetLastError());
+            }
+            else if (!keepForOurselves(listener))
             {
                 message = "setsockopt failed, " + errorMessage(WSAGetLastError());
             }

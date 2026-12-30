@@ -41,7 +41,12 @@ void HttpServer::start(const std::string& address, uint16_t port, const std::str
   if (!ip) {
     throw std::runtime_error("Wrong address for RPC: " + address);
   }
-  m_listener = System::TcpListener(m_dispatcher, *ip, port);
+  try {
+    m_listener = System::TcpListener(m_dispatcher, *ip, port);
+  } catch (const std::exception& e) {
+    throw std::runtime_error("Cannot serve programs at port " + std::to_string(port) + ". Most often another node or another wallet has it already, then "
+      "give this one a port of its own: rpc-bind-port. (" + e.what() + ")");
+  }
   workingContextGroup.spawn(std::bind(&HttpServer::acceptLoop, this));
 
   if (!user.empty() || !password.empty()) {

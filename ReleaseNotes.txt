@@ -1,6 +1,9 @@
 Fluorine version:
  Build #787
   - the documents have moved to https://github.com/laspezia/DOC, they are in English and Russian now. The archives have a copy;
+  - daemon: several nodes on one computer. Each has a folder and an sldd.conf with a data-dir, a p2p-bind-port, an rpc-bind-port and, for the Windows
+    service, a service-name of its own. If something is the same, the second node does not start and says which setting to change. All the settings:
+    settings-sldd-EN.md, settings-sldd-RU.md;
   - IMPORTANT: one wallet instead of three. sldw does what sldwhd and sldp did and opens their files, those two are gone;
   - IMPORTANT, wallet: the file has a new format, older programs do not open it. A copy is made at the first opening, <file>.before-787;
   - IMPORTANT, wallet: *.backup.txt with the password and the keys in plain text is not written any more, only with --save-keys-backup. If you have

@@ -74,6 +74,23 @@ TEST("base64 there and back") {
   }
 }
 
+TEST("two programs do not serve at one port") {
+  System::Dispatcher dispatcher;
+  Echo first(dispatcher, check::log());
+  first.start("127.0.0.1", PORT);
+  for (const char* where : {"127.0.0.1", "0.0.0.0"}) {
+    std::string said;
+    try {
+      Echo(dispatcher, check::log()).start(where, PORT);
+    } catch (const std::exception& e) {
+      said = e.what();
+    }
+    CHECK(said.find(std::to_string(PORT)) != std::string::npos && said.find("rpc-bind-port") != std::string::npos);
+  }
+  CHECK(ask(dispatcher, "127.0.0.1").getStatus() == HttpResponse::STATUS_200);
+  first.stop();
+}
+
 TEST("only those who know the password come in") {
   System::Dispatcher dispatcher;
   Echo server(dispatcher, check::log());

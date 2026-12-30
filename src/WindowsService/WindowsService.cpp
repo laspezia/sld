@@ -205,7 +205,7 @@ Handle openService(const Service& service, DWORD access) {
   Handle handle(OpenServiceA(openManager(SC_MANAGER_CONNECT).get(), service.name.c_str(), access));
   if (!handle) {
     if (GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST) {
-      throw std::runtime_error("the service is not installed");
+      throw std::runtime_error("the service \"" + service.name + "\" is not installed");
     }
     fail("cannot open the service");
   }
@@ -252,7 +252,8 @@ std::string quoted(const std::string& text) {
   return result + '"';
 }
 
-std::vector<std::string> installedOptions(const Service& service, const Handle& handle) {
+// The command line of the service: the program and all that follows
+std::vector<std::string> installedWords(const Handle& handle) {
   std::vector<BYTE> buffer(8192);
   DWORD size = 0;
   auto* config = reinterpret_cast<QUERY_SERVICE_CONFIGW*>(buffer.data());
@@ -262,7 +263,7 @@ std::vector<std::string> installedOptions(const Service& service, const Handle& 
   int count = 0;
   const Memory words(CommandLineToArgvW(config->lpBinaryPathName, &count));
   std::vector<std::string> result;
-  for (int i = 1 + static_cast<int>(service.words.size()); i < count; ++i) {
+  for (int i = 0; i < count; ++i) {
     const wchar_t* word = static_cast<wchar_t**>(words.get())[i];
     std::string text(static_cast<size_t>(WideCharToMultiByte(CP_ACP, 0, word, -1, nullptr, 0, nullptr, nullptr)), '\0');
     WideCharToMultiByte(CP_ACP, 0, word, -1, text.data(), static_cast<int>(text.size()), nullptr, nullptr);
@@ -270,6 +271,31 @@ std::vector<std::string> installedOptions(const Service& service, const Handle& 
     result.push_back(std::move(text));
   }
   return result;
+}
+
+std::vector<std::string> installedOptions(const Service& service, const Handle& handle) {
+  const std::vector<std::string> words = installedWords(handle);
+  return {words.begin() + std::min(words.size(), 1 + service.words.size()), words.end()};
+}
+
+// Programs in different folders are different nodes, and one that has forgotten to take a name of its own would stop or take out the other one.
+// Empty: the service is of this program, or of one that is not there any more and there is nobody else to take it out
+std::string anotherProgram(const Handle& handle) {
+  const std::vector<std::string> words = installedWords(handle);
+  const std::filesystem::path installed = words.empty() ? std::string() : words.front();
+  const std::filesystem::path ours = programPath();
+  std::error_code ignore;
+  if (std::filesystem::equivalent(installed, ours, ignore)) {
+    return {};
+  }
+  const bool isSameName = _stricmp(installed.filename().string().c_str(), ours.filename().string().c_str()) == 0;
+  return isSameName && !std::filesystem::exists(installed, ignore) ? std::string() : installed.string();
+}
+
+void checkOurs(const Service& service, const Handle& handle) {
+  if (const std::string program = anotherProgram(handle); !program.empty()) {
+    throw std::runtime_error("the service \"" + service.name + "\" belongs to another program, " + program + ". Nothing has been done to it. " + service.another);
+  }
 }
 
 // Gives the account of the service rights to the file, or to the folder with all that is in it. No rights - takes them away
@@ -302,40 +328,52 @@ void change(const Handle& handle, DWORD what, void* value) {
 }
 
 int start(const Service& service) {
-  const Handle handle = openService(service, SERVICE_START | SERVICE_QUERY_STATUS);
-  if (!StartServiceA(handle.get(), 0, nullptr) && GetLastError() != ERROR_SERVICE_ALREADY_RUNNING) {
-    fail("the service does not start");
+  const Handle handle = openService(service, SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG);
+  checkOurs(service, handle);
+  if (!StartServiceA(handle.get(), 0, nullptr)) {
+    if (GetLastError() != ERROR_SERVICE_ALREADY_RUNNING) {
+      fail("the service does not start");
+    }
+    std::cout << "The service \"" << service.name << "\" has been started already." << std::endl;
   }
   if (waitWhile(handle, SERVICE_START_PENDING, 70000).dwCurrentState == SERVICE_STOPPED) {
-    throw std::runtime_error("the service has stopped at once. The reason is in its log, \"" + service.call + " status\" tells where it is. " + service.advice);
+    throw std::runtime_error("the service has stopped at once. The reason is in its log, \"" + service.call + " status" + service.tail + "\" tells where it is. " + service.advice);
   }
   std::cout << service.who << " works." << std::endl;
   return 0;
 }
 
 int stop(const Service& service) {
-  const Handle handle = openService(service, SERVICE_STOP | SERVICE_QUERY_STATUS);
+  const Handle handle = openService(service, SERVICE_STOP | SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG);
+  checkOurs(service, handle);
   SERVICE_STATUS status{};
   if (!ControlService(handle.get(), SERVICE_CONTROL_STOP, &status)) {
     if (GetLastError() != ERROR_SERVICE_NOT_ACTIVE) {
       fail("the service does not stop");
     }
   } else if (waitWhile(handle, SERVICE_STOP_PENDING, CLOSING_MS).dwCurrentState != SERVICE_STOPPED) {
-    throw std::runtime_error("the service is still closing, look at \"" + service.call + " status\"");
+    throw std::runtime_error("the service is still closing, look at \"" + service.call + " status" + service.tail + "\"");
   }
   std::cout << service.who << " is stopped." << std::endl;
   return 0;
 }
 
-bool isInstalled(const Service& service) {
-  return Handle(OpenServiceA(openManager(SC_MANAGER_CONNECT).get(), service.name.c_str(), SERVICE_QUERY_STATUS)) || GetLastError() != ERROR_SERVICE_DOES_NOT_EXIST;
+void checkNameIsFree(const Service& service) {
+  const Handle handle(OpenServiceA(openManager(SC_MANAGER_CONNECT).get(), service.name.c_str(), SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG));
+  if (!handle) {
+    if (GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST) {
+      return;
+    }
+    fail("cannot learn whether there is a service \"" + service.name + "\" already");
+  }
+  const std::string program = anotherProgram(handle);
+  throw std::runtime_error("the service \"" + service.name + "\" is installed already" + (stateOf(handle).dwCurrentState == SERVICE_STOPPED ? "" : " and works") + ". " +
+    (program.empty() ? "\"" + service.call + " uninstall" + service.tail + "\" takes it out. " : "Its program is " + program + ". ") + service.another);
 }
 
 int install(const Service& service, const std::vector<std::string>& given) {
   const Handle manager = openManager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE);
-  if (isInstalled(service)) {
-    throw std::runtime_error("the service is installed already. \"" + service.call + " uninstall\" takes it out");
-  }
+  checkNameIsFree(service);
   const std::string program = programPath();
   const std::vector<std::string> options = service.prepare(given);
   goToProgram();
@@ -394,16 +432,18 @@ int install(const Service& service, const std::vector<std::string>& given) {
 
 int status(const Service& service) {
   const Handle handle = openService(service, SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG);
+  checkOurs(service, handle);
   const DWORD state = stateOf(handle).dwCurrentState;
   goToProgram();
   const Places places = service.places(installedOptions(service, handle));
   std::cout << service.who << " " << (state == SERVICE_RUNNING ? "works" : state == SERVICE_STOPPED ? "is stopped" : state == SERVICE_START_PENDING ? "is starting" : "is stopping")
-    << "\nFolder: " << places.folder << "\nLog:    " << places.log << std::endl;
+    << "\nName:   " << service.name << "\nFolder: " << places.folder << "\nLog:    " << places.log << std::endl;
   return 0;
 }
 
 int uninstall(const Service& service) {
   const Handle handle = openService(service, DELETE | SERVICE_STOP | SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG);
+  checkOurs(service, handle);
   if (stateOf(handle).dwCurrentState != SERVICE_STOPPED) {
     stop(service);
   }
