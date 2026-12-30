@@ -4,6 +4,7 @@
 #pragma once
 
 #include "IWallet.h"
+#include "OldWalletFile.h"
 #include "WalletIndices.h"
 #include "Common/IInputStream.h"
 #include "Common/IOutputStream.h"
@@ -35,11 +36,17 @@ public:
 		WalletTransactions& transactions,
 		WalletTransfers& transfers,
 		uint32_t transactionSoftLockTime,
-		UncommitedTransactions& uncommitedTransactions
+		UncommitedTransactions& uncommitedTransactions,
+		WalletNotes& notes,
+		FileLock& lock,
+		const AskDevice& askDevice
 	);
   
   void save_7WS(const std::string& password, Common::IOutputStream& destination, bool saveDetails, bool saveCache);
-  void load(const std::string& password, Common::IInputStream& source);
+  // Returns the version of the format
+  uint32_t load(const std::string& password, Common::IInputStream& source);
+  // The file knew what is in the chain, not only the keys and the history
+  bool hasCache() const { return m_hasCache; }
 
 private:
   static const uint32_t SERIALIZATION_VERSION;
@@ -47,7 +54,8 @@ private:
   void loadWallet(Common::IInputStream& source, const std::string& password, uint32_t version);
   void loadWalletV1(Common::IInputStream& source, const std::string& password);
 
-  CryptoContext generateCryptoContext(const std::string& password);
+  void saveLock(const std::string& password, Common::IOutputStream& destination);
+  void loadLock(const std::string& password, Common::IInputStream& source);
 
   void saveVersion(Common::IOutputStream& destination);
   void saveIv(Common::IOutputStream& destination, Crypto::chacha_iv& iv);
@@ -71,7 +79,7 @@ private:
   void loadSecretKey(Common::IInputStream& source, CryptoContext& cryptoContext);
   void checkKeys();
   void loadFlags(bool& details, bool& cache, Common::IInputStream& source, CryptoContext& cryptoContext);
-  void loadWallets(Common::IInputStream& source, CryptoContext& cryptoContext);
+  void loadWallets(Common::IInputStream& source, CryptoContext& cryptoContext, uint32_t version);
   void subscribeWallets();
   void loadBalances(Common::IInputStream& source, CryptoContext& cryptoContext);
   void loadTransfersSynchronizer(Common::IInputStream& source, CryptoContext& cryptoContext);
@@ -79,12 +87,12 @@ private:
   void loadUnlockTransactionsJobs(Common::IInputStream& source, CryptoContext& cryptoContext);
   void loadObsoleteChange(Common::IInputStream& source, CryptoContext& cryptoContext);
   void loadUncommitedTransactions(Common::IInputStream& source, CryptoContext& cryptoContext);
-  void loadTransactions(Common::IInputStream& source, CryptoContext& cryptoContext);
+  void loadTransactions(Common::IInputStream& source, CryptoContext& cryptoContext, uint32_t version);
   void loadTransfers(Common::IInputStream& source, CryptoContext& cryptoContext, uint32_t version);
 
   void loadWalletV1Keys(CryptoNote::BinaryInputStreamSerializer& serializer);
   void loadWalletV1Details(CryptoNote::BinaryInputStreamSerializer& serializer);
-  void addWalletV1Details(const std::vector<WalletLegacyTransaction>& txs, const std::vector<WalletLegacyTransfer>& trs);
+  void addWalletV1Details(const std::vector<OldWalletTransaction>& txs, const std::vector<OldWalletTransfer>& trs);
   void initTransactionPool();
   void resetCachedBalance();
   void updateTransactionsBaseStatus();
@@ -102,6 +110,10 @@ private:
   WalletTransfers& m_transfers;
   uint32_t m_transactionSoftLockTime;
   UncommitedTransactions& uncommitedTransactions;
+  WalletNotes& m_notes;
+  FileLock& m_lock;
+  const AskDevice& m_askDevice;
+  bool m_hasCache = false;
 };
 // --------------------------------
 } //namespace CryptoNote

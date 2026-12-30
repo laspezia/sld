@@ -29,8 +29,10 @@
 #include "CryptoNoteCore/CryptoNoteFormatUtils.h"
 #include "CryptoNoteCore/CryptoNoteTools.h"
 #include "CryptoNoteCore/TransactionApi.h"
+#include "CryptoNoteCore/TransactionExtra.h"
 #include "crypto/crypto.h"
 #include "Transfers/TransfersContainer.h"
+#include "WalletKeys.h"
 #include "WalletSerialization.h"
 #include "WalletErrors.h"
 #include "WalletUtils.h"
@@ -238,7 +240,8 @@ WalletGreen::WalletGreen(System::Dispatcher& dispatcher, const Currency& currenc
   m_state(WalletState::NOT_INITIALIZED),
   m_actualBalance(0),
   m_pendingBalance(0),
-  m_transactionSoftLockTime(transactionSoftLockTime)
+  m_transactionSoftLockTime(transactionSoftLockTime),
+  m_allTold(m_dispatcher)
 {
 //$$
 //  m_upperTransactionSizeLimit = m_currency.blockGrantedFullRewardZone() * 2 - m_currency.minerTxBlobReservedSize();
@@ -250,8 +253,6 @@ WalletGreen::~WalletGreen() {
   if (m_state == WalletState::INITIALIZED) {
     doShutdown();
   }
-
-  m_dispatcher.yield(); //let remote spawns finish
 }
 
 void WalletGreen::initialize(const std::string& password) {
@@ -274,8 +275,6 @@ void WalletGreen::initializeWithViewKey(const Crypto::SecretKey& viewSecretKey, 
 void WalletGreen::shutdown() {
   throwIfNotInitialized();
   doShutdown();
-
-  m_dispatcher.yield(); //let remote spawns finish
 }
 
 void WalletGreen::doShutdown() {
@@ -285,13 +284,14 @@ void WalletGreen::doShutdown() {
 
   stopBlockchainSynchronizer();
   m_blockchainSynchronizer.removeObserver(this);
+  // Nobody needs the news any more, but they know this wallet and have to be gone before it
+  m_state = WalletState::NOT_INITIALIZED;
+  listen();
 
   clearCaches();
 
   std::queue<WalletEvent> noEvents;
   std::swap(m_events, noEvents);
-
-  m_state = WalletState::NOT_INITIALIZED;
 }
 
 void WalletGreen::clearCaches() {
@@ -308,6 +308,11 @@ void WalletGreen::clearCaches() {
   m_pendingBalance = 0;
   m_fusionTxsCache.clear();
   m_blockchain.clear();
+  m_staleBalances.clear();
+  m_notes = {};
+  m_lock = {};
+  m_loadedVersion = 0;
+  m_isHistoryDoubtful = false;
 }
 
 void WalletGreen::initWithKeys(const Crypto::PublicKey& viewPublicKey, const Crypto::SecretKey& viewSecretKey, const std::string& password) {
@@ -334,7 +339,7 @@ void WalletGreen::save_711WG(std::ostream& destination, bool saveDetails, bool s
   throwIfNotInitialized();
   throwIfStopped();
 
-  stopBlockchainSynchronizer();
+  stopAndListen();
 
   unsafeSave_71WG(destination, saveDetails, saveCache);// unsafeSave_71WG(ss, true, false) while creating
 
@@ -357,6 +362,7 @@ void WalletGreen::unsafeSave_71WG(std::ostream& destination, bool saveDetails, b
     });
   }
 
+  settleBalances();
   WalletSerializer s(
     *this,
     m_viewPublicKey,
@@ -369,7 +375,10 @@ void WalletGreen::unsafeSave_71WG(std::ostream& destination, bool saveDetails, b
     transactions,
     transfers,
     m_transactionSoftLockTime,
-    m_uncommitedTransactions
+    m_uncommitedTransactions,
+    m_notes,
+    m_lock,
+    m_askDevice
   );
 
   StdOutputStream output(destination);
@@ -414,11 +423,19 @@ void WalletGreen::unsafeLoad(std::istream& source, const std::string& password) 
     m_transactions,
     m_transfers,
     m_transactionSoftLockTime,
-    m_uncommitedTransactions
+    m_uncommitedTransactions,
+    m_notes,
+    m_lock,
+    m_askDevice
   );
 
   StdInputStream inputStream(source);
-  s.load(password, inputStream);
+  m_loadedVersion = s.load(password, inputStream);
+  m_isHistoryDoubtful = !s.hasCache();
+  // The sums in the file may be wrong, the coins may not
+  for (const WalletRecord& wallet : m_walletsContainer.get<RandomAccessIndex>()) {
+    m_staleBalances.insert(wallet.container);
+  }
 
   m_password = password;
   m_blockchainSynchronizer.addObserver(this);
@@ -433,6 +450,15 @@ void WalletGreen::changePassword(const std::string& oldPassword, const std::stri
   }
 
   m_password = newPassword;
+  m_lock.isReady = false;
+}
+
+void WalletGreen::setDevice(const std::string& record, const Crypto::Hash& secret) {
+  throwIfNotInitialized();
+  throwIfStopped();
+  m_lock.device = record;
+  m_lock.deviceSecret = secret;
+  m_lock.isReady = false;
 }
 
 size_t WalletGreen::getAddressCount() const {
@@ -495,7 +521,7 @@ std::string WalletGreen::createAddress_WG() {
 	
 	uint64_t creationTimestamp = static_cast<uint64_t>(time(nullptr));
 
-	return doCreateAddress_712WG(spendKey.publicKey, spendKey.secretKey, creationTimestamp);
+	return doCreateAddress_712WG(spendKey.publicKey, spendKey.secretKey, creationTimestamp, WALLET_FOREIGN_ADDRESS);
 }
 //----------------------------------------------------------------------------------------------------------------------
 std::string WalletGreen::createAddress_WG(const Crypto::SecretKey& spendSecretKey, bool reset) {
@@ -507,7 +533,7 @@ std::string WalletGreen::createAddress_WG(const Crypto::SecretKey& spendSecretKe
 	}
 //zz 
 	uint64_t creationTimestamp = reset ? 0 : static_cast<uint64_t>(time(nullptr));
-	return doCreateAddress_712WG(spendPublicKey, spendSecretKey, creationTimestamp);
+	return doCreateAddress_712WG(spendPublicKey, spendSecretKey, creationTimestamp, WALLET_FOREIGN_ADDRESS);
 //zz  
 }
 //----------------------------------------------------------------------------------------------------------------------
@@ -516,28 +542,24 @@ std::string WalletGreen::createAddress_WG(const Crypto::PublicKey& spendPublicKe
 		throw std::system_error(make_error_code(error::WRONG_PARAMETERS), "Wrong public key format");
 	}
 
-	return doCreateAddress_712WG(spendPublicKey, NULL_SECRET_KEY, 0);
+	return doCreateAddress_712WG(spendPublicKey, NULL_SECRET_KEY, 0, WALLET_FOREIGN_ADDRESS);
 }
 //----------------------------------------------------------------------------------------------------------------------
-std::string WalletGreen::doCreateAddress_712WG(const Crypto::PublicKey& spendPublicKey, const Crypto::SecretKey& spendSecretKey, uint64_t creationTimestamp) {
+std::string WalletGreen::doCreateAddress_712WG(const Crypto::PublicKey& spendPublicKey, const Crypto::SecretKey& spendSecretKey, uint64_t creationTimestamp, uint32_t number) {
   assert(creationTimestamp <= std::numeric_limits<uint64_t>::max() - m_currency.blockFutureTimeLimit());
 
   throwIfNotInitialized();
   throwIfStopped();
 
-  stopBlockchainSynchronizer();
+  stopAndListen();
 
   std::string address;
   try {
-    address = addWallet(spendPublicKey, spendSecretKey, creationTimestamp);
+    address = addWallet(spendPublicKey, spendSecretKey, creationTimestamp, number);
     auto currentTime = static_cast<uint64_t>(time(nullptr));
 
     if (creationTimestamp + m_currency.blockFutureTimeLimit() < currentTime) {
-      std::string password = m_password;
-      std::stringstream ss;
-      unsafeSave_71WG(ss, true, false);
-      shutdown();
-      load(ss, password);
+      loadAnew(true);
     }
   } catch (std::exception&) {
     startBlockchainSynchronizer();
@@ -549,7 +571,108 @@ std::string WalletGreen::doCreateAddress_712WG(const Crypto::PublicKey& spendPub
   return address;
 }
 //----------------------------------------------------------------------------------------------------------------------
-std::string WalletGreen::addWallet(const Crypto::PublicKey& spendPublicKey, const Crypto::SecretKey& spendSecretKey, uint64_t creationTimestamp) {
+// Through the form it has on the disk: everything that comes from the chain is dropped and looked for again
+void WalletGreen::loadAnew(bool saveDetails) {
+  const std::string password = m_password;
+  const uint32_t version = m_loadedVersion;
+  std::stringstream copy;
+  unsafeSave_71WG(copy, saveDetails, false);
+  shutdown();
+  load(copy, password);
+  m_loadedVersion = version;
+}
+//----------------------------------------------------------------------------------------------------------------------
+void WalletGreen::rescan() {
+  throwIfNotInitialized();
+  throwIfStopped();
+
+  stopAndListen();
+  loadAnew(true);
+}
+//----------------------------------------------------------------------------------------------------------------------
+KeyPair WalletGreen::keysOfNumber(uint32_t number) const {
+  const auto& wallets = m_walletsContainer.get<RandomAccessIndex>();
+  if (wallets.empty() || wallets.begin()->number != 0) {
+    throw std::system_error(make_error_code(error::WRONG_PARAMETERS), "The wallet has no address to begin the row with");
+  }
+  const WalletRecord& first = *wallets.begin();
+  KeyPair result{addressPublicKey(first.spendPublicKey, m_viewSecretKey, number), NULL_SECRET_KEY};
+  if (first.spendSecretKey != NULL_SECRET_KEY) {
+    result.secretKey = addressSecretKey(first.spendSecretKey, m_viewSecretKey, number);
+  }
+  return result;
+}
+//----------------------------------------------------------------------------------------------------------------------
+std::string WalletGreen::createNextAddress() {
+  throwIfNotInitialized();
+  throwIfStopped();
+
+  // One of these keys may have been brought in by hand
+  KeyPair keys = keysOfNumber(m_notes.nextAddress);
+  while (m_walletsContainer.get<KeysIndex>().count(keys.publicKey) != 0) {
+    keys = keysOfNumber(++m_notes.nextAddress);
+  }
+  const uint32_t number = m_notes.nextAddress;
+  const std::string address = doCreateAddress_712WG(keys.publicKey, keys.secretKey, static_cast<uint64_t>(time(nullptr)), number);
+  m_notes.nextAddress = number + 1;
+  return address;
+}
+//----------------------------------------------------------------------------------------------------------------------
+void WalletGreen::restoreAddresses(uint32_t count) {
+  throwIfNotInitialized();
+  throwIfStopped();
+
+  stopAndListen();
+  const uint64_t since = static_cast<uint64_t>(m_walletsContainer.get<RandomAccessIndex>().begin()->creationTimestamp);
+  for (uint32_t number = 1; number < count; ++number) {
+    const KeyPair keys = keysOfNumber(number);
+    if (m_walletsContainer.get<KeysIndex>().count(keys.publicKey) == 0) {
+      addWallet(keys.publicKey, keys.secretKey, since, number);
+    }
+  }
+  m_notes.nextAddress = std::max(m_notes.nextAddress, count);
+  loadAnew(true);
+}
+//----------------------------------------------------------------------------------------------------------------------
+uint32_t WalletGreen::dropUnusedAddresses(uint32_t leave) {
+  throwIfNotInitialized();
+  throwIfStopped();
+
+  stopAndListen();
+  uint32_t left = m_notes.nextAddress;
+  while (left > std::max<uint32_t>(leave, 1)) {
+    const auto& index = m_walletsContainer.get<KeysIndex>();
+    const auto place = index.find(keysOfNumber(left - 1).publicKey);
+    if (place != index.end()) {
+      if (place->container->transactionsCount() != 0) {
+        break;
+      }
+      deleteAddress(m_currency.accountAddressAsString({place->spendPublicKey, m_viewPublicKey}));
+    }
+    --left;
+  }
+  m_notes.nextAddress = left;
+  startBlockchainSynchronizer();
+  return left;
+}
+//----------------------------------------------------------------------------------------------------------------------
+uint32_t WalletGreen::getAddressNumber(size_t index) const {
+  getAddress(index);
+  return m_walletsContainer.get<RandomAccessIndex>()[index].number;
+}
+//----------------------------------------------------------------------------------------------------------------------
+std::string WalletGreen::getAddressLabel(size_t index) const {
+  getAddress(index);
+  return m_walletsContainer.get<RandomAccessIndex>()[index].label;
+}
+//----------------------------------------------------------------------------------------------------------------------
+void WalletGreen::setAddressLabel(size_t index, const std::string& label) {
+  getAddress(index);
+  auto& wallets = m_walletsContainer.get<RandomAccessIndex>();
+  wallets.modify(std::next(wallets.begin(), index), [&](WalletRecord& wallet) { wallet.label = label; });
+}
+//----------------------------------------------------------------------------------------------------------------------
+std::string WalletGreen::addWallet(const Crypto::PublicKey& spendPublicKey, const Crypto::SecretKey& spendSecretKey, uint64_t creationTimestamp, uint32_t number) {
   auto& index = m_walletsContainer.get<KeysIndex>();
 
   auto trackingMode = getTrackingMode();
@@ -571,8 +694,7 @@ std::string WalletGreen::addWallet(const Crypto::PublicKey& spendPublicKey, cons
   sub.keys.spendSecretKey = spendSecretKey;
   sub.transactionSpendableAge = m_transactionSoftLockTime;
   sub.syncStart.height = 0;
-//ttt  
-  sub.syncStart.timestamp = std::max(creationTimestamp, ACCOUNT_CREATE_TIME_ACCURACY) - ACCOUNT_CREATE_TIME_ACCURACY;
+  sub.syncStart.timestamp = scanFrom(creationTimestamp);
 
   auto& trSubscription = m_synchronizer.addSubscription(sub);
   ITransfersContainer* container = &trSubscription.getContainer();
@@ -582,6 +704,8 @@ std::string WalletGreen::addWallet(const Crypto::PublicKey& spendPublicKey, cons
   wallet.spendSecretKey = spendSecretKey;
   wallet.container = container;
   wallet.creationTimestamp = static_cast<time_t>(creationTimestamp);
+  // Whatever the key of the first address is, the row begins with it
+  wallet.number = index.empty() ? 0 : number;
   trSubscription.addObserver(this);
 
   index.insert(insertIt, std::move(wallet));
@@ -605,7 +729,8 @@ void WalletGreen::deleteAddress(const std::string& address) {
     throw std::system_error(make_error_code(error::OBJECT_NOT_FOUND));
   }
 
-  stopBlockchainSynchronizer();
+  stopAndListen();
+  settleBalances();
 
   m_actualBalance -= it->actualBalance;
   m_pendingBalance -= it->pendingBalance;
@@ -613,6 +738,7 @@ void WalletGreen::deleteAddress(const std::string& address) {
   m_synchronizer.removeSubscription(pubAddr);
 
   deleteContainerFromUnlockTransactionJobs(it->container);
+  m_staleBalances.erase(it->container);
   std::vector<size_t> deletedTransactions;
   std::vector<size_t> updatedTransactions = deleteTransfersForAddress(address, deletedTransactions);
   deleteFromUncommitedTransactions(deletedTransactions);
@@ -634,6 +760,7 @@ void WalletGreen::deleteAddress(const std::string& address) {
 uint64_t WalletGreen::getActualBalance() const {
   throwIfNotInitialized();
   throwIfStopped();
+  settleBalances();
 
   return m_actualBalance;
 }
@@ -641,6 +768,7 @@ uint64_t WalletGreen::getActualBalance() const {
 uint64_t WalletGreen::getActualBalance(const std::string& address) const {
   throwIfNotInitialized();
   throwIfStopped();
+  settleBalances();
 
   const auto& wallet = getWalletRecord(address);
   return wallet.actualBalance;
@@ -649,6 +777,7 @@ uint64_t WalletGreen::getActualBalance(const std::string& address) const {
 uint64_t WalletGreen::getPendingBalance() const {
   throwIfNotInitialized();
   throwIfStopped();
+  settleBalances();
 
   return m_pendingBalance;
 }
@@ -656,6 +785,7 @@ uint64_t WalletGreen::getPendingBalance() const {
 uint64_t WalletGreen::getPendingBalance(const std::string& address) const {
   throwIfNotInitialized();
   throwIfStopped();
+  settleBalances();
 
   const auto& wallet = getWalletRecord(address);
   return wallet.pendingBalance;
@@ -725,17 +855,13 @@ size_t WalletGreen::transfer(const TransactionParameters& transactionParameters)
 }
 
 void WalletGreen::prepareTransaction(std::vector<WalletOuts>&& wallets,
-  const std::vector<WalletOrder>& orders,
-  uint64_t fee,
-  uint64_t mixIn,
-  const std::string& extra,
-  uint64_t unlockTimestamp,
-  const DonationSettings& donation,
+  const TransactionParameters& parameters,
   const CryptoNote::AccountPublicAddress& changeDestination,
   PreparedTransaction& preparedTransaction) {
 
-  preparedTransaction.destinations = convertOrdersToTransfers(orders);
-  preparedTransaction.neededMoney = countNeededMoney(preparedTransaction.destinations, fee);
+  const uint64_t mixIn = parameters.mixIn;
+  preparedTransaction.destinations = convertOrdersToTransfers(parameters.destinations);
+  preparedTransaction.neededMoney = countNeededMoney(preparedTransaction.destinations, parameters.fee);
 
   std::vector<OutputToTransfer> selectedTransfers;
   uint64_t foundMoney = selectTransfers(preparedTransaction.neededMoney, mixIn == 0, m_currency.defaultDustThreshold(), std::move(wallets), selectedTransfers);
@@ -754,8 +880,10 @@ void WalletGreen::prepareTransaction(std::vector<WalletOuts>&& wallets,
   std::vector<InputInfo> keysInfo;
   prepareInputs(selectedTransfers, mixinResult, mixIn, keysInfo);
 
-  uint64_t donationAmount = pushDonationTransferIfPossible(donation, foundMoney - preparedTransaction.neededMoney, m_currency.defaultDustThreshold(), preparedTransaction.destinations);
+  uint64_t donationAmount = pushDonationTransferIfPossible(parameters.donation, foundMoney - preparedTransaction.neededMoney, m_currency.defaultDustThreshold(), preparedTransaction.destinations);
   preparedTransaction.changeAmount = foundMoney - preparedTransaction.neededMoney - donationAmount;
+  // What is less than a usual coin goes to the miner, as it always did. It can be spent only without anonymity, and every payment would leave one more
+  decompose_amount_into_digits(preparedTransaction.changeAmount, m_currency.defaultDustThreshold(), [](uint64_t) {}, [&](uint64_t dust) { preparedTransaction.changeAmount -= dust; });
 
   std::vector<ReceiverAmounts> decomposedOutputs = splitDestinations(preparedTransaction.destinations, m_currency.defaultDustThreshold(), m_currency);
   if (preparedTransaction.changeAmount != 0) {
@@ -769,7 +897,7 @@ void WalletGreen::prepareTransaction(std::vector<WalletOuts>&& wallets,
     decomposedOutputs.emplace_back(std::move(splittedChange));
   }
 
-  preparedTransaction.transaction = makeTransaction(decomposedOutputs, keysInfo, extra, unlockTimestamp);
+  preparedTransaction.transaction = makeTransaction(decomposedOutputs, keysInfo, parameters);
 }
 
 void WalletGreen::validateTransactionParameters(const TransactionParameters& transactionParameters) {
@@ -780,6 +908,10 @@ void WalletGreen::validateTransactionParameters(const TransactionParameters& tra
 
 	if (transactionParameters.ttl == 0 && transactionParameters.fee < m_currency.minimumFee()) {
 		throw std::system_error(make_error_code(error::FEE_TOO_SMALL));
+	}
+
+	if (transactionParameters.ttl != 0 && transactionParameters.fee != 0) {
+		throw std::system_error(make_error_code(error::WRONG_PARAMETERS), "A payment has either a fee or a time to live");
 	}
 
 	if (transactionParameters.donation.address.empty() != (transactionParameters.donation.threshold == 0)) {
@@ -828,16 +960,11 @@ size_t WalletGreen::doTransfer(const TransactionParameters& transactionParameter
 
   PreparedTransaction preparedTransaction;
   prepareTransaction(std::move(wallets),
-    transactionParameters.destinations,
-    transactionParameters.fee,
-    transactionParameters.mixIn,
-    transactionParameters.extra,
-    transactionParameters.unlockTimestamp,
-    transactionParameters.donation,
+    transactionParameters,
     changeDestination,
     preparedTransaction);
 
-  return validateSaveAndSendTransaction(*preparedTransaction.transaction, preparedTransaction.destinations, false, true);
+  return validateSaveAndSendTransaction(*preparedTransaction.transaction, preparedTransaction.destinations, transactionParameters.messages, false, true);
 }
 
 size_t WalletGreen::makeTransaction(const TransactionParameters& sendingTransaction) {
@@ -864,16 +991,11 @@ size_t WalletGreen::makeTransaction(const TransactionParameters& sendingTransact
   PreparedTransaction preparedTransaction;
   prepareTransaction(
     std::move(wallets),
-    sendingTransaction.destinations,
-    sendingTransaction.fee,
-    sendingTransaction.mixIn,
-    sendingTransaction.extra,
-    sendingTransaction.unlockTimestamp,
-    sendingTransaction.donation,
+    sendingTransaction,
     changeDestination,
     preparedTransaction);
 
-  return validateSaveAndSendTransaction(*preparedTransaction.transaction, preparedTransaction.destinations, false, false);
+  return validateSaveAndSendTransaction(*preparedTransaction.transaction, preparedTransaction.destinations, sendingTransaction.messages, false, false);
 }
 
 void WalletGreen::commitTransaction(size_t transactionId) {
@@ -1017,6 +1139,11 @@ bool WalletGreen::updateWalletTransactionInfo(size_t transactionId, const Crypto
       updated = true;
     }
 
+    if (transaction.messages.empty() && !info.messages.empty()) {
+      transaction.messages = info.messages;
+      updated = true;
+    }
+
     bool isBase = info.totalAmountIn == 0;
     if (transaction.isBase != isBase) {
       transaction.isBase = isBase;
@@ -1048,6 +1175,7 @@ size_t WalletGreen::insertBlockchainTransaction(const TransactionInformation& in
   tx.extra.assign(reinterpret_cast<const char*>(info.extra.data()), info.extra.size());
   tx.totalAmount = txBalance;
   tx.creationTime = info.timestamp;
+  tx.messages = info.messages;
 
   size_t txId = index.size();
   index.push_back(std::move(tx));
@@ -1252,7 +1380,7 @@ bool WalletGreen::eraseForeignTransfers(size_t transactionId, size_t firstTransf
 }
 
 std::unique_ptr<CryptoNote::ITransaction> WalletGreen::makeTransaction(const std::vector<ReceiverAmounts>& decomposedOutputs,
-  std::vector<InputInfo>& keysInfo, const std::string& extra, uint64_t unlockTimestamp) {
+  std::vector<InputInfo>& keysInfo, const TransactionParameters& parameters) {
 
   std::unique_ptr<ITransaction> tx = createTransaction();
 
@@ -1273,8 +1401,30 @@ std::unique_ptr<CryptoNote::ITransaction> WalletGreen::makeTransaction(const std
     tx->addOutput(amountToAddress.second, *amountToAddress.first);
   }
 
-  tx->setUnlockTime(unlockTimestamp);
-  tx->appendExtra(Common::asBinaryArray(extra));
+  tx->setUnlockTime(parameters.unlockTimestamp);
+  tx->appendExtra(Common::asBinaryArray(parameters.extra));
+
+  if (!parameters.messages.empty()) {
+    KeyPair transactionKeys;
+    transactionKeys.publicKey = tx->getTransactionPublicKey();
+    if (!tx->getTransactionSecretKey(transactionKeys.secretKey)) {
+      throw std::system_error(make_error_code(error::INTERNAL_WALLET_ERROR), "There is no key to encrypt the comments with");
+    }
+    BinaryArray letters;
+    for (size_t i = 0; i < parameters.messages.size(); ++i) {
+      const AccountPublicAddress recipient = parseAccountAddressString(parameters.messages[i].address, m_currency);
+      tx_extra_message letter;
+      if (!letter.encrypt(i, parameters.messages[i].message, &recipient, transactionKeys) || !append_message_to_extra(letters, letter)) {
+        throw std::system_error(make_error_code(error::INTERNAL_WALLET_ERROR), "A comment could not be encrypted");
+      }
+    }
+    tx->appendExtra(letters);
+  }
+  if (parameters.ttl != 0) {
+    BinaryArray lifetime;
+    appendTTLToExtra(lifetime, parameters.ttl);
+    tx->appendExtra(lifetime);
+  }
 
   for (auto& input: keysInfo) {
     tx->addInput(makeAccountKeys(*input.walletRecord), input.keyInfo, input.ephKeys);
@@ -1304,7 +1454,7 @@ void WalletGreen::sendTransaction(const CryptoNote::Transaction& cryptoNoteTrans
   }
 }
 //----------------------------------------------------------------------------------------------------------------------
-size_t WalletGreen::validateSaveAndSendTransaction(const ITransactionReader& transaction, const std::vector<WalletTransfer>& destinations, bool isFusion, bool send) {
+size_t WalletGreen::validateSaveAndSendTransaction(const ITransactionReader& transaction, const std::vector<WalletTransfer>& destinations, const std::vector<TransactionMessage>& messages, bool isFusion, bool send) {
 
 	BinaryArray transactionData = transaction.getTransactionData();
 //$$
@@ -1324,6 +1474,15 @@ size_t WalletGreen::validateSaveAndSendTransaction(const ITransactionReader& tra
   Tools::ScopeExit rollbackTransactionInsertion([this, transactionId] {
     updateTransactionStateAndPushEvent(transactionId, WalletTransactionState::FAILED);
   });
+
+  if (!messages.empty()) {
+    auto& index = m_transactions.get<RandomAccessIndex>();
+    index.modify(std::next(index.begin(), transactionId), [&](WalletTransaction& tx) {
+      for (const TransactionMessage& message : messages) {
+        tx.messages.push_back(message.message);
+      }
+    });
+  }
 
   m_fusionTxsCache.emplace(transactionId, isFusion);
   pushBackOutgoingTransfers(transactionId, destinations);
@@ -1400,6 +1559,8 @@ uint64_t WalletGreen::selectTransfers(
   std::vector<OutputToTransfer>& selectedTransfers) {
 
   uint64_t foundMoney = 0;
+  const bool isDustAllowed = dust;
+  std::vector<OutputToTransfer> otherDust;
 
   std::vector<WalletOuts> walletOuts = wallets;
   std::default_random_engine randomGenerator(Crypto::rand<std::default_random_engine::result_type>());
@@ -1423,12 +1584,21 @@ uint64_t WalletGreen::selectTransfers(
       foundMoney += out.amount;
 
       selectedTransfers.push_back( { std::move(out), walletOuts[walletIndex].wallet } );
+    } else if (isDustAllowed) {
+      otherDust.push_back( { std::move(out), walletOuts[walletIndex].wallet } );
     }
 
     addressOuts.erase(addressOuts.begin() + outIndex);
     if (addressOuts.empty()) {
       walletOuts.erase(walletOuts.begin() + walletIndex);
     }
+  }
+
+  // Everything else is spent already. Without this a wallet could not be emptied
+  while (foundMoney < neededMoney && !otherDust.empty()) {
+    foundMoney += otherDust.back().out.amount;
+    selectedTransfers.push_back(std::move(otherDust.back()));
+    otherDust.pop_back();
   }
 
   if (!dust) {
@@ -1451,6 +1621,7 @@ uint64_t WalletGreen::selectTransfers(
 };
 
 std::vector<WalletGreen::WalletOuts> WalletGreen::pickWalletsWithMoney() const {
+  settleBalances();
   auto& walletsIndex = m_walletsContainer.get<RandomAccessIndex>();
 
   std::vector<WalletOuts> walletOuts;
@@ -1757,11 +1928,11 @@ void WalletGreen::onError(ITransfersSubscription* object, uint32_t height, std::
 }
 
 void WalletGreen::synchronizationProgressUpdated(uint32_t processedBlockCount, uint32_t totalBlockCount) {
-  m_dispatcher.remoteSpawn( [processedBlockCount, totalBlockCount, this] () { onSynchronizationProgressUpdated(processedBlockCount, totalBlockCount); } );
+  tell([processedBlockCount, totalBlockCount, this] { onSynchronizationProgressUpdated(processedBlockCount, totalBlockCount); });
 }
 
 void WalletGreen::synchronizationCompleted(std::error_code result) {
-  m_dispatcher.remoteSpawn([this] () { onSynchronizationCompleted(); } );
+  tell([this, result] { onSynchronizationCompleted(result); });
 }
 
 void WalletGreen::onSynchronizationProgressUpdated(uint32_t processedBlockCount, uint32_t totalBlockCount) {
@@ -1779,18 +1950,22 @@ void WalletGreen::onSynchronizationProgressUpdated(uint32_t processedBlockCount,
   unlockBalances(currentHeight);
 }
 
-void WalletGreen::onSynchronizationCompleted() {
+void WalletGreen::onSynchronizationCompleted(std::error_code result) {
   System::EventLock lk(m_readyEvent);
 
   if (m_state == WalletState::NOT_INITIALIZED) {
     return;
   }
 
+  if (!result && m_isHistoryDoubtful) {
+    checkHistory();
+  }
+
   pushEvent(makeSyncCompletedEvent());
 }
 
 void WalletGreen::onBlocksAdded(const Crypto::PublicKey& viewPublicKey, const std::vector<Crypto::Hash>& blockHashes) {
-  m_dispatcher.remoteSpawn([this, blockHashes] () { blocksAdded(blockHashes); } );
+  tell([this, blockHashes] { blocksAdded(blockHashes); });
 }
 
 void WalletGreen::blocksAdded(const std::vector<Crypto::Hash>& blockHashes) {
@@ -1804,7 +1979,7 @@ void WalletGreen::blocksAdded(const std::vector<Crypto::Hash>& blockHashes) {
 }
 
 void WalletGreen::onBlockchainDetach(const Crypto::PublicKey& viewPublicKey, uint32_t blockIndex) {
-  m_dispatcher.remoteSpawn([this, blockIndex] () { blocksRollback(blockIndex); } );
+  tell([this, blockIndex] { blocksRollback(blockIndex); });
 }
 
 void WalletGreen::blocksRollback(uint32_t blockIndex) {
@@ -1817,20 +1992,10 @@ void WalletGreen::blocksRollback(uint32_t blockIndex) {
   m_blockchain.truncate(blockIndex);
 }
 
-void WalletGreen::onTransactionDeleteBegin(const Crypto::PublicKey& viewPublicKey, Crypto::Hash transactionHash) {
-  m_dispatcher.remoteSpawn([=]() { transactionDeleteBegin(transactionHash); });
+void WalletGreen::onTransactionDeleteBegin(const Crypto::PublicKey&, Crypto::Hash) {
 }
 
-// TODO remove
-void WalletGreen::transactionDeleteBegin(Crypto::Hash /*transactionHash*/) {
-}
-
-void WalletGreen::onTransactionDeleteEnd(const Crypto::PublicKey& viewPublicKey, Crypto::Hash transactionHash) {
-  m_dispatcher.remoteSpawn([=]() { transactionDeleteEnd(transactionHash); });
-}
-
-// TODO remove
-void WalletGreen::transactionDeleteEnd(Crypto::Hash transactionHash) {
+void WalletGreen::onTransactionDeleteEnd(const Crypto::PublicKey&, Crypto::Hash) {
 }
 
 void WalletGreen::unlockBalances(uint32_t height) {
@@ -1855,6 +2020,8 @@ void WalletGreen::onTransactionUpdated(const Crypto::PublicKey&, const Crypto::H
   assert(!containers.empty());
 
   TransactionInformation info;
+  // Each address reads its own ones
+  std::vector<std::string> messages;
   std::vector<ContainerAmounts> containerAmountsList;
   containerAmountsList.reserve(containers.size());
   for (auto container : containers) {
@@ -1863,6 +2030,7 @@ void WalletGreen::onTransactionUpdated(const Crypto::PublicKey&, const Crypto::H
     uint64_t outputsAmount;
     bool found = container->getTransactionInformation(transactionHash, info, &inputsAmount, &outputsAmount);
     assert(found);
+    messages.insert(messages.end(), info.messages.begin(), info.messages.end());
 
     ContainerAmounts containerAmounts;
     containerAmounts.container = container;
@@ -1871,9 +2039,8 @@ void WalletGreen::onTransactionUpdated(const Crypto::PublicKey&, const Crypto::H
     containerAmountsList.emplace_back(std::move(containerAmounts));
   }
 
-  m_dispatcher.remoteSpawn([this, info, containerAmountsList] {
-    this->transactionUpdated(info, containerAmountsList);
-  });
+  info.messages = std::move(messages);
+  tell([this, info, containerAmountsList] { transactionUpdated(info, containerAmountsList); });
 }
 
 void WalletGreen::transactionUpdated(const TransactionInformation& transactionInfo, const std::vector<ContainerAmounts>& containerAmountsList) {
@@ -1945,8 +2112,7 @@ size_t WalletGreen::getTransactionId(const Hash& transactionHash) const {
 }
 
 void WalletGreen::onTransactionDeleted(ITransfersSubscription* object, const Hash& transactionHash) {
-  m_dispatcher.remoteSpawn([object, transactionHash, this] () {
-    this->transactionDeleted(object, transactionHash); });
+  tell([object, transactionHash, this] { transactionDeleted(object, transactionHash); });
 }
 
 void WalletGreen::transactionDeleted(ITransfersSubscription* object, const Hash& transactionHash) {
@@ -2028,31 +2194,74 @@ void WalletGreen::removeUnconfirmedTransaction(const Crypto::Hash& transactionHa
 }
 
 void WalletGreen::updateBalance(CryptoNote::ITransfersContainer* container) {
-  auto it = m_walletsContainer.get<TransfersContainerIndex>().find(container);
+  m_staleBalances.insert(container);
+}
 
-  if (it == m_walletsContainer.get<TransfersContainerIndex>().end()) {
-    return;
-  }
+void WalletGreen::settleBalances() const {
+  auto& wallets = m_walletsContainer.get<TransfersContainerIndex>();
+  for (ITransfersContainer* const container : m_staleBalances) {
+    const auto it = wallets.find(container);
+    if (it == wallets.end()) {
+      continue;
+    }
 
-  uint64_t actual = container->balance(ITransfersContainer::IncludeAllUnlocked);
-  uint64_t pending = container->balance(ITransfersContainer::IncludeAllLocked);
-
-  if (it->actualBalance < actual) {
+    const uint64_t actual = container->balance(ITransfersContainer::IncludeAllUnlocked);
+    const uint64_t pending = container->balance(ITransfersContainer::IncludeAllLocked);
     m_actualBalance += actual - it->actualBalance;
-  } else {
-    m_actualBalance -= it->actualBalance - actual;
-  }
-
-  if (it->pendingBalance < pending) {
     m_pendingBalance += pending - it->pendingBalance;
-  } else {
-    m_pendingBalance -= it->pendingBalance - pending;
+    wallets.modify(it, [actual, pending] (WalletRecord& wallet) {
+      wallet.actualBalance = actual;
+      wallet.pendingBalance = pending;
+    });
   }
+  m_staleBalances.clear();
+}
 
-  m_walletsContainer.get<TransfersContainerIndex>().modify(it, [actual, pending] (WalletRecord& wallet) {
-    wallet.actualBalance = actual;
-    wallet.pendingBalance = pending;
+void WalletGreen::tell(std::function<void()> news) {
+  ++m_untold;
+  m_dispatcher.remoteSpawn([this, news = std::move(news)] {
+    Tools::ScopeExit told([this] {
+      if (--m_untold == 0) {
+        m_allTold.set();
+      }
+    });
+    news();
   });
+}
+
+void WalletGreen::listen() {
+  while (m_untold != 0) {
+    m_allTold.clear();
+    m_allTold.wait();
+  }
+}
+
+void WalletGreen::stopAndListen() {
+  stopBlockchainSynchronizer();
+  listen();
+}
+
+void WalletGreen::checkHistory() {
+  m_isHistoryDoubtful = false;
+  auto& transactions = m_transactions.get<RandomAccessIndex>();
+  for (size_t id = 0; id < transactions.size(); ++id) {
+    const WalletTransaction& transaction = transactions[id];
+    if (transaction.state != WalletTransactionState::SUCCEEDED) {
+      continue;
+    }
+    TransactionInformation ignore;
+    const auto& wallets = m_walletsContainer.get<RandomAccessIndex>();
+    const bool isKnown = std::any_of(wallets.begin(), wallets.end(), [&](const WalletRecord& wallet) {
+      return wallet.container->getTransactionInformation(transaction.hash, ignore);
+    });
+    if (!isKnown) {
+      transactions.modify(std::next(transactions.begin(), id), [](WalletTransaction& tx) {
+        tx.state = WalletTransactionState::CANCELLED;
+        tx.blockHeight = WALLET_UNCONFIRMED_TRANSACTION_HEIGHT;
+      });
+      pushEvent(makeTransactionUpdatedEvent(id));
+    }
+  }
 }
 
 const WalletRecord& WalletGreen::getWalletRecord(const PublicKey& key) const {
@@ -2169,7 +2378,7 @@ size_t WalletGreen::createFusionTransaction(uint64_t threshold, uint64_t mixin) 
     ReceiverAmounts decomposedOutputs = decomposeFusionOutputs(inputsAmount);
     assert(decomposedOutputs.amounts.size() <= MAX_FUSION_OUTPUT_COUNT);
 
-    fusionTransaction = makeTransaction(std::vector<ReceiverAmounts>{decomposedOutputs}, keysInfo, "", 0);
+    fusionTransaction = makeTransaction(std::vector<ReceiverAmounts>{decomposedOutputs}, keysInfo, {});
 
     transactionSize = getTransactionSize(*fusionTransaction);
 
@@ -2180,7 +2389,7 @@ size_t WalletGreen::createFusionTransaction(uint64_t threshold, uint64_t mixin) 
     throw std::runtime_error("Unable to create fusion transaction");
   }
 
-  return validateSaveAndSendTransaction(*fusionTransaction, {}, true, true);
+  return validateSaveAndSendTransaction(*fusionTransaction, {}, {}, true, true);
 }
 
 WalletGreen::ReceiverAmounts WalletGreen::decomposeFusionOutputs(uint64_t inputsAmount) {
@@ -2214,7 +2423,7 @@ bool WalletGreen::isFusionTransaction(size_t transactionId) const {
 }
 
 bool WalletGreen::isFusionTransaction(const WalletTransaction& walletTx) const {
-  if (walletTx.fee != 0) {
+  if (walletTx.fee != 0 || walletTx.isBase) {
     return false;
   }
 
@@ -2546,26 +2755,11 @@ void WalletGreen::deleteFromUncommitedTransactions(const std::vector<size_t>& de
   }
 }
 
- 
-/* The blockchain events are sent to us from the blockchain synchronizer,
-   but they appear to not get executed on the dispatcher until the synchronizer
-   stops. After some investigation, it appears that we need to run this
-   archaic line of code to run other code on the dispatcher? */
-void WalletGreen::updateInternalCache() {
-    System::RemoteContext<void> updateInternalBC(m_dispatcher, [this] () {});
-    updateInternalBC.get();
-}
 //----------------------------------------------------------------------------------------------------------------------
-size_t WalletGreen::getMaxTxSize()
+size_t WalletGreen::getMaxTxSize() const
 {
-    return 
-		CryptoNote::parameters::MAX_BLOCK_SIZE_INITIAL - 
-		CryptoNote::parameters::CRYPTONOTE_COINBASE_BLOB_RESERVED_SIZE;
-}
-//----------------------------------------------------------------------------------------------------------------------
-bool WalletGreen::txIsTooLarge(const TransactionParameters& sendingTransaction)
-{
-  return getTxSize(sendingTransaction) > getMaxTxSize();
+	// A bigger one would wait for an empty block, and old nodes do not take it at all
+	return CryptoNote::parameters::CRYPTONOTE_BLOCK_GRANTED_FULL_REWARD_ZONE * 125 / 100 - CryptoNote::parameters::CRYPTONOTE_COINBASE_BLOB_RESERVED_SIZE;
 }
 //----------------------------------------------------------------------------------------------------------------------
 size_t WalletGreen::getTxSize(const TransactionParameters &sendingTransaction)
@@ -2588,55 +2782,12 @@ size_t WalletGreen::getTxSize(const TransactionParameters &sendingTransaction)
   PreparedTransaction preparedTransaction;
   prepareTransaction(
     std::move(wallets),
-    sendingTransaction.destinations,
-    sendingTransaction.fee,
-    sendingTransaction.mixIn,
-    sendingTransaction.extra,
-    sendingTransaction.unlockTimestamp,
-    sendingTransaction.donation,
+    sendingTransaction,
     changeDestination,
     preparedTransaction);
 
   BinaryArray transactionData = preparedTransaction.transaction->getTransactionData();
   return transactionData.size();
-}
-//----------------------------------------------------------------------------------------------------------------------
-void WalletGreen::clearCacheAndShutdown()
-{
-  if (m_walletsContainer.size() != 0) {
-    m_synchronizer.unsubscribeConsumerNotifications(m_viewPublicKey, this);
-  }
-
-  stopBlockchainSynchronizer();
-  m_blockchainSynchronizer.removeObserver(this);
-
-  clearCaches();
-
-  m_walletsContainer.clear();
-
-  shutdown();
-}
-//----------------------------------------------------------------------------------------------------------------------
-void WalletGreen::createViewWallet(const std::string &password,
-                                   const std::string address,
-                                   const Crypto::SecretKey &viewSecretKey)
-{
-    CryptoNote::AccountPublicAddress publicKeys;
-    uint64_t prefix;
-
-    std::string data;
-
-    if (!(Tools::Base58::decode_addr(address, prefix, data) &&
-          fromBinaryArray(publicKeys, asBinaryArray(data)) &&
-          // ::serialization::parse_binary(data, adr) &&
-          check_key(publicKeys.spendPublicKey) &&
-          check_key(publicKeys.viewPublicKey)))
-    {
-        throw std::runtime_error("Failed to parse address!");
-    }
-
-    initializeWithViewKey(viewSecretKey, password);
-    createAddress_WG(publicKeys.spendPublicKey);
 }
 //----------------------------------------------------------------------------------------------------------------------
 

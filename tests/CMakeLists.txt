@@ -8,13 +8,18 @@ foreach(source IN LISTS checks)
   add_executable(${name} ${source} check.h check_log.h check_node.h check_coins.h check_root.h)
   target_link_libraries(${name} PRIVATE CryptoNoteCore P2P Rpc leveldb)
   if(name MATCHES "check_(wallet|money)")
-    target_link_libraries(${name} PRIVATE PaymentGate Wallet NodeRpcProxy InProcessNode)
+    target_link_libraries(${name} PRIVATE WalletRpc Wallet InProcessNode HardwareKey Mnemonics)
   endif()
   set_target_properties(${name} PROPERTIES FOLDER tests)
   add_test(NAME ${name} COMMAND ${name})
   list(APPEND names ${name})
 endforeach()
 add_custom_target(checks DEPENDS ${names})
+
+# For tools/wallet.ps1
+add_executable(make_chain make_chain.cpp)
+target_link_libraries(make_chain PRIVATE CryptoNoteCore P2P Rpc)
+set_target_properties(make_chain PROPERTIES FOLDER tests)
 
 # The replay needs a real chain, so it is built with the checks but started by hand: see replay/main.cpp.
 file(GLOB replay_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/replay/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/replay/*.h")

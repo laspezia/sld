@@ -4,7 +4,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "TransfersSubscription.h"
-#include "IWalletLegacy.h"
+#include "IWallet.h"
 
 using namespace Crypto;
 
@@ -33,7 +33,7 @@ void TransfersSubscription::onBlockchainDetach(uint32_t height) {
 }
 
 void TransfersSubscription::onError(const std::error_code& ec, uint32_t height) {
-  if (height != WALLET_LEGACY_UNCONFIRMED_TRANSACTION_HEIGHT) {
+  if (height != WALLET_UNCONFIRMED_TRANSACTION_HEIGHT) {
     onBlockchainDetach(height);
   }
   m_observerManager.notify(&ITransfersObserver::onError, this, height, ec);

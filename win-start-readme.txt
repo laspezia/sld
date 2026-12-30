@@ -5,8 +5,7 @@ this archive contains several apps and batch files.
 0 - Useful files
 
 sldd.exe - coin's daemon
-sldw.exe - classic wallet app
-sldp.exe - payments gate [wallet for exchanges] app
+sldw.exe - wallet app, for people and for exchanges
 sldm.exe - CPU solo miner app
 
 new-wallet.bat - batch file to generate new wallet
@@ -21,21 +20,20 @@ Save.
 Don't start daemon, but run new-wallet.bat instead.
 You will get new wallet file with password supplied as result.
 
-***** WARININGS *****
+***** WARNINGS *****
 
 a. 
-Backup *.wallet file ASAP to another pc, remote location of flash drive.
+The program shows 25 words, the seed of the wallet. Write them down on paper and keep them in a safe place:
+they bring the money back if the file or the password is lost. Whoever reads them can take the money.
 
 b.
-*.wallet.backup.txt file will be created in the working folder along with your new wallet.
-This file contains backup copy of your wallet and wallet password.
-Store this file in safe place or print it and delete it from working folder, empty recycle bin as well.
+Backup *.wallet file ASAP to another pc, remote location or flash drive.
 
 *********************
 
 2 - Second - edit miner batch file
 
-Open *.wallet.address file in notepad and copy your SLD address to clipboard [Ctrl+C]
+Open the wallet with sldw, type address and copy your SLD address to clipboard
 Edit miner.bat file, paste just copied address instead of default.
 Change number of mining threads if you need.
 Save.

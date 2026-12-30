@@ -130,6 +130,7 @@ struct option_description {
   char letter = 0;
   std::shared_ptr<const value_semantic> semantic;  // none: only the presence matters
   std::string description;
+  bool isOnlyInFull = false;
 };
 
 class options_description {
@@ -150,6 +151,9 @@ public:
 
   easy_init add_options() { return easy_init(*this); }
   options_description& add(const options_description& group);
+
+  // These are not found by the beginning of the name. A new option would otherwise make a beginning ambiguous that people have in their scripts
+  void onlyInFull(const std::vector<std::string>& names);
 
   // By the full name, or by its unique beginning
   const option_description* find_nothrow(const std::string& name, bool approximately) const;

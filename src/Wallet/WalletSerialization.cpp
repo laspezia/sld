@@ -7,6 +7,8 @@
 #include <sstream>
 #include <type_traits>
 
+#include <argon2.h>
+
 #include "Common/MemoryInputStream.h"
 #include "Common/StdInputStream.h"
 #include "Common/StdOutputStream.h"
@@ -18,8 +20,35 @@
 #include "Serialization/SerializationOverloads.h"
 
 #include "Wallet/WalletErrors.h"
-#include "WalletLegacy/KeysStorage.h"
-#include "WalletLegacy/WalletLegacySerialization.h"
+#include "OldWalletFile.h"
+// --------------------------------
+namespace CryptoNote {
+
+void serialize(WalletContact& value, ISerializer& serializer) {
+  serializer(value.name, "name");
+  serializer(value.address, "address");
+  serializer(value.paymentId, "payment_id");
+}
+// --------------------------------
+// New fields go to the end with a version of their own
+void serialize(WalletNotes& value, ISerializer& serializer) {
+  serializer(value.account, "account");
+  serializer(value.nextAddress, "next_address");
+  uint64_t count = value.contacts.size();
+  serializer(count, "contacts_count");
+  if (serializer.type() == ISerializer::INPUT) {
+    value.contacts.clear();
+    for (uint64_t i = 0; i < count; ++i) {
+      serialize(value.contacts.emplace_back(), serializer);
+    }
+  } else {
+    for (WalletContact& contact : value.contacts) {
+      serialize(contact, serializer);
+    }
+  }
+}
+
+}
 // --------------------------------
 using namespace Common;
 using namespace Crypto;
@@ -29,11 +58,18 @@ namespace {
 
 //DO NOT CHANGE IT
 struct WalletRecordDto {
+  explicit WalletRecordDto(uint32_t version) : version(version) {}
+
   PublicKey spendPublicKey;
   SecretKey spendSecretKey;
   uint64_t pendingBalance = 0;
   uint64_t actualBalance = 0;
   uint64_t creationTimestamp = 0;
+  // since version 6
+  uint32_t number = CryptoNote::WALLET_FOREIGN_ADDRESS;
+  std::string label;
+
+  uint32_t version;
 };
 
 //DO NOT CHANGE IT
@@ -60,9 +96,9 @@ struct UnlockTransactionJobDto {
 
 //DO NOT CHANGE IT
 struct WalletTransactionDto {
-  WalletTransactionDto() {}
+  explicit WalletTransactionDto(uint32_t version) : version(version) {}
 
-  WalletTransactionDto(const CryptoNote::WalletTransaction& wallet) {
+  WalletTransactionDto(const CryptoNote::WalletTransaction& wallet, uint32_t version) : version(version) {
     state = wallet.state;
     timestamp = wallet.timestamp;
     blockHeight = wallet.blockHeight;
@@ -72,6 +108,7 @@ struct WalletTransactionDto {
     creationTime = wallet.creationTime;
     unlockTime = wallet.unlockTime;
     extra = wallet.extra;
+    messages = wallet.messages;
   }
 
   CryptoNote::WalletTransactionState state;
@@ -83,6 +120,10 @@ struct WalletTransactionDto {
   uint64_t creationTime;
   uint64_t unlockTime;
   std::string extra;
+  // since version 6
+  std::vector<std::string> messages;
+
+  uint32_t version;
 };
 
 //DO NOT CHANGE IT
@@ -108,6 +149,10 @@ void serialize(WalletRecordDto& value, CryptoNote::ISerializer& serializer) {
   serializer(value.pendingBalance, "pending_balance");
   serializer(value.actualBalance, "actual_balance");
   serializer(value.creationTimestamp, "creation_timestamp");
+  if (value.version >= 6) {
+    serializer(value.number, "number");
+    serializer(value.label, "label");
+  }
 }
 // --------------------------------
 void serialize(ObsoleteSpentOutputDto& value, CryptoNote::ISerializer& serializer) {
@@ -144,6 +189,9 @@ void serialize(WalletTransactionDto& value, CryptoNote::ISerializer& serializer)
   serializer(value.creationTime, "creation_time");
   serializer(value.unlockTime, "unlock_time");
   serializer(value.extra, "extra");
+  if (value.version >= 6) {
+    serializer(value.messages, "messages");
+  }
 }
 // --------------------------------
 void serialize(WalletTransferDto& value, CryptoNote::ISerializer& serializer) {
@@ -232,30 +280,29 @@ void throwIfKeysMissmatch(const SecretKey& sec, const PublicKey& expected_pub) {
     throw std::system_error(make_error_code(CryptoNote::error::WRONG_PASSWORD));
 }
 // --------------------------------
-CryptoNote::WalletTransaction convert(const CryptoNote::WalletLegacyTransaction& tx) {
-  CryptoNote::WalletTransaction mtx;
+// The files of the wallets that are open are few, so half a second for each and this much memory hurts nobody but a guesser
+constexpr uint32_t LOCK_MEMORY_KB = 64 * 1024;
+constexpr uint32_t LOCK_PASSES = 3;
+// A file may come from anybody
+constexpr uint32_t LOCK_MEMORY_KB_MAX = 1024 * 1024;
+constexpr uint32_t LOCK_PASSES_MAX = 100;
 
-  mtx.state = CryptoNote::WalletTransactionState::SUCCEEDED;
-  mtx.timestamp = tx.timestamp;
-  mtx.blockHeight = tx.blockHeight;
-  mtx.hash = tx.hash;
-  mtx.totalAmount = tx.totalAmount;
-  mtx.fee = tx.fee;
-  mtx.creationTime = tx.sentTime;
-  mtx.unlockTime = tx.unlockTime;
-  mtx.extra = tx.extra;
-  mtx.isBase = tx.isCoinbase;
-
-  return mtx;
-}
-// --------------------------------
-CryptoNote::WalletTransfer convert(const CryptoNote::WalletLegacyTransfer& tr) {
-  CryptoNote::WalletTransfer mtr;
-
-  mtr.address = tr.address;
-  mtr.amount = tr.amount;
-
-  return mtr;
+void makeKey(const std::string& password, CryptoNote::FileLock& lock) {
+  static_assert(sizeof(lock.key.data) == 32);
+  const int result = argon2id_hash_raw(lock.passes, lock.memoryKb, 1, password.data(), password.size(), lock.salt.data, sizeof(lock.salt.data),
+    lock.key.data, sizeof(lock.key.data));
+  if (result != ARGON2_OK) {
+    throw std::runtime_error(std::string("The key of the wallet could not be made of the password: ") + argon2_error_message(result));
+  }
+  if (!lock.device.empty()) {
+    // Neither of the two says anything about the other: whoever has the file has to guess the password and to have the key
+    std::string both = "Soldo wallet file and its hardware key";
+    both.append(reinterpret_cast<const char*>(lock.key.data), sizeof(lock.key.data));
+    both.append(reinterpret_cast<const char*>(lock.deviceSecret.data), sizeof(lock.deviceSecret.data));
+    const Crypto::Hash hash = Crypto::cn_fast_hash(both.data(), both.size());
+    std::copy(std::begin(hash.data), std::end(hash.data), std::begin(lock.key.data));
+  }
+  lock.isReady = true;
 }
 // --------------------------------
 }
@@ -263,7 +310,7 @@ CryptoNote::WalletTransfer convert(const CryptoNote::WalletLegacyTransfer& tr) {
 // --------------------------------
 namespace CryptoNote {
 
-const uint32_t WalletSerializer::SERIALIZATION_VERSION = 5;
+const uint32_t WalletSerializer::SERIALIZATION_VERSION = 6;
 
 void CryptoContext::incIv() {
   uint64_t * i = reinterpret_cast<uint64_t *>(&iv.data[0]);
@@ -282,7 +329,10 @@ WalletSerializer::WalletSerializer(
   WalletTransactions& transactions,
   WalletTransfers& transfers,
   uint32_t transactionSoftLockTime,
-  UncommitedTransactions& uncommitedTransactions
+  UncommitedTransactions& uncommitedTransactions,
+  WalletNotes& notes,
+  FileLock& lock,
+  const AskDevice& askDevice
 ) :
   m_transfersObserver(transfersObserver),
   m_viewPublicKey(viewPublicKey),
@@ -295,21 +345,28 @@ WalletSerializer::WalletSerializer(
   m_transactions(transactions),
   m_transfers(transfers),
   m_transactionSoftLockTime(transactionSoftLockTime),
-  uncommitedTransactions(uncommitedTransactions)
+  uncommitedTransactions(uncommitedTransactions),
+  m_notes(notes),
+  m_lock(lock),
+  m_askDevice(askDevice)
 { }
 // --------------------------------
 void WalletSerializer::save_7WS(const std::string& password, Common::IOutputStream& destination, bool saveDetails, bool saveCache) {
 //std::cout << "|+ WalletSerializer::save_7WS" << std::endl;
-  CryptoContext cryptoContext = generateCryptoContext(password);
-
   CryptoNote::BinaryOutputStreamSerializer s(destination);
   s.beginObject("wallet");
 
   saveVersion(destination);
+  saveLock(password, destination);
+  CryptoContext cryptoContext;
+  cryptoContext.key = m_lock.key;
+  cryptoContext.iv = Crypto::rand<Crypto::chacha_iv>();
   saveIv(destination, cryptoContext.iv);
 
   saveKeys(destination, cryptoContext);
   saveWallets(destination, saveCache, cryptoContext);
+  serializeEncrypted(m_notes, "notes", cryptoContext, destination);
+  cryptoContext.incIv();
   saveFlags(saveDetails, saveCache, destination, cryptoContext);
 
   if (saveDetails) {
@@ -328,15 +385,37 @@ void WalletSerializer::save_7WS(const std::string& password, Common::IOutputStre
 //std::cout << "|- WalletSerializer::save_7WS" << std::endl;
 }
 // --------------------------------
-CryptoContext WalletSerializer::generateCryptoContext(const std::string& password) {
-  CryptoContext context;
+void WalletSerializer::saveLock(const std::string& password, Common::IOutputStream& destination) {
+  if (!m_lock.isReady) {
+    m_lock.salt = Crypto::rand<Crypto::Hash>();
+    m_lock.memoryKb = LOCK_MEMORY_KB;
+    m_lock.passes = LOCK_PASSES;
+    makeKey(password, m_lock);
+  }
 
-  Crypto::cn_context c;
-  Crypto::generate_chacha8_key(c, password, context.key);
-
-  context.iv = Crypto::rand<Crypto::chacha_iv>();
-
-  return context;
+  BinaryOutputStreamSerializer s(destination);
+  s(m_lock.salt, "salt");
+  s(m_lock.memoryKb, "memory");
+  s(m_lock.passes, "passes");
+  s(m_lock.device, "device");
+}
+// --------------------------------
+void WalletSerializer::loadLock(const std::string& password, Common::IInputStream& source) {
+  BinaryInputStreamSerializer s(source);
+  s(m_lock.salt, "salt");
+  s(m_lock.memoryKb, "memory");
+  s(m_lock.passes, "passes");
+  s(m_lock.device, "device");
+  if (m_lock.memoryKb < 8 || m_lock.memoryKb > LOCK_MEMORY_KB_MAX || m_lock.passes == 0 || m_lock.passes > LOCK_PASSES_MAX) {
+    throw std::system_error(make_error_code(error::WRONG_VERSION), "The file of the wallet is damaged");
+  }
+  if (!m_lock.device.empty()) {
+    if (!m_askDevice) {
+      throw std::runtime_error("This wallet is locked with a hardware key, and there is nobody here to touch it");
+    }
+    m_lock.deviceSecret = m_askDevice(m_lock.device);
+  }
+  makeKey(password, m_lock);
 }
 // --------------------------------
 void WalletSerializer::saveVersion(Common::IOutputStream& destination) {
@@ -382,12 +461,14 @@ void WalletSerializer::saveWallets(Common::IOutputStream& destination, bool save
   cryptoContext.incIv();
 
   for (const auto& w: index) {
-    WalletRecordDto dto;
+    WalletRecordDto dto(SERIALIZATION_VERSION);
     dto.spendPublicKey = w.spendPublicKey;
     dto.spendSecretKey = w.spendSecretKey;
     dto.pendingBalance = saveCache ? w.pendingBalance : 0;
     dto.actualBalance = saveCache ? w.actualBalance : 0;
     dto.creationTimestamp = static_cast<uint64_t>(w.creationTimestamp);
+    dto.number = w.number;
+    dto.label = w.label;
 
     serializeEncrypted(dto, "", cryptoContext, destination);
     cryptoContext.incIv();
@@ -452,7 +533,7 @@ void WalletSerializer::saveTransactions(Common::IOutputStream& destination, Cryp
   cryptoContext.incIv();
 
   for (const auto& tx: m_transactions) {
-    WalletTransactionDto dto(tx);
+    WalletTransactionDto dto(tx, SERIALIZATION_VERSION);
     serializeEncrypted(dto, "", cryptoContext, destination);
     cryptoContext.incIv();
   }
@@ -476,7 +557,7 @@ void WalletSerializer::saveTransfers(Common::IOutputStream& destination, CryptoC
   }
 }
 // --------------------------------
-void WalletSerializer::load(const std::string& password, Common::IInputStream& source) {
+uint32_t WalletSerializer::load(const std::string& password, Common::IInputStream& source) {
   CryptoNote::BinaryInputStreamSerializer s(source);
   s.beginObject("wallet");
 
@@ -491,6 +572,7 @@ void WalletSerializer::load(const std::string& password, Common::IInputStream& s
   }
 
   s.endObject();
+  return version;
 }
 // --------------------------------
 void WalletSerializer::loadWallet(Common::IInputStream& source, const std::string& password, uint32_t version) {
@@ -499,19 +581,28 @@ void WalletSerializer::loadWallet(Common::IInputStream& source, const std::strin
   bool details = false;
   bool cache = false;
 
+  if (version >= 6) {
+    loadLock(password, source);
+    cryptoContext.key = m_lock.key;
+  } else {
+    generateKey(password, cryptoContext.key);
+  }
   loadIv(source, cryptoContext.iv);
-  generateKey(password, cryptoContext.key);
 
   loadKeys(source, cryptoContext);
   checkKeys();
 
-  loadWallets(source, cryptoContext);
+  loadWallets(source, cryptoContext, version);
   subscribeWallets();
+  if (version >= 6) {
+    deserializeEncrypted(m_notes, "notes", cryptoContext, source);
+    cryptoContext.incIv();
+  }
 
   loadFlags(details, cache, source, cryptoContext);
 
   if (details) {
-    loadTransactions(source, cryptoContext);
+    loadTransactions(source, cryptoContext, version);
     loadTransfers(source, cryptoContext, version);
   }
 
@@ -519,6 +610,7 @@ void WalletSerializer::loadWallet(Common::IInputStream& source, const std::strin
     updateTransfersSign();
     cache = false;
   }
+  m_hasCache = cache;
 
   if (cache) {
     loadBalances(source, cryptoContext);
@@ -579,8 +671,8 @@ void WalletSerializer::loadWalletV1(Common::IInputStream& source, const std::str
 }
 // --------------------------------
 void WalletSerializer::loadWalletV1Keys(CryptoNote::BinaryInputStreamSerializer& serializer) {
-  CryptoNote::KeysStorage keys;
-  keys.serialize(serializer, "keys");
+  OldWalletKeys keys;
+  serializer(keys, "keys");
 
   m_viewPublicKey = keys.viewPublicKey;
   m_viewSecretKey = keys.viewSecretKey;
@@ -591,13 +683,14 @@ void WalletSerializer::loadWalletV1Keys(CryptoNote::BinaryInputStreamSerializer&
   wallet.actualBalance = 0;
   wallet.pendingBalance = 0;
   wallet.creationTimestamp = static_cast<time_t>(keys.creationTimestamp);
+  wallet.number = 0;
 
   m_walletsContainer.get<RandomAccessIndex>().push_back(wallet);
 }
 // --------------------------------
 void WalletSerializer::loadWalletV1Details(CryptoNote::BinaryInputStreamSerializer& serializer) {
-  std::vector<WalletLegacyTransaction> txs;
-  std::vector<WalletLegacyTransfer> trs;
+  std::vector<OldWalletTransaction> txs;
+  std::vector<OldWalletTransfer> trs;
 
   serializer(txs, "transactions");
   serializer(trs, "transfers");
@@ -652,17 +745,17 @@ void WalletSerializer::loadFlags(bool& details, bool& cache, Common::IInputStrea
   cryptoContext.incIv();
 }
 // --------------------------------
-void WalletSerializer::loadWallets(Common::IInputStream& source, CryptoContext& cryptoContext) {
+void WalletSerializer::loadWallets(Common::IInputStream& source, CryptoContext& cryptoContext, uint32_t version) {
   auto& index = m_walletsContainer.get<RandomAccessIndex>();
 
   uint64_t count = 0;
   deserializeEncrypted(count, "wallets_count", cryptoContext, source);
   cryptoContext.incIv();
 
-  bool isTrackingMode;
+  bool isTrackingMode = false;
 
   for (uint64_t i = 0; i < count; ++i) {
-    WalletRecordDto dto;
+    WalletRecordDto dto(version);
     deserializeEncrypted(dto, "", cryptoContext, source);
     cryptoContext.incIv();
 
@@ -691,6 +784,8 @@ void WalletSerializer::loadWallets(Common::IInputStream& source, CryptoContext& 
     wallet.actualBalance = dto.actualBalance;
     wallet.pendingBalance = dto.pendingBalance;
     wallet.creationTimestamp = static_cast<time_t>(dto.creationTimestamp);
+    wallet.number = i == 0 ? 0 : dto.number;
+    wallet.label = dto.label;
     wallet.container = reinterpret_cast<CryptoNote::ITransfersContainer*>(i); //dirty hack. container field must be unique
 
     index.push_back(wallet);
@@ -710,7 +805,7 @@ void WalletSerializer::subscribeWallets() {
     sub.keys.spendSecretKey = wallet.spendSecretKey;
     sub.transactionSpendableAge = m_transactionSoftLockTime;
     sub.syncStart.height = 0;
-    sub.syncStart.timestamp = std::max(static_cast<uint64_t>(wallet.creationTimestamp), ACCOUNT_CREATE_TIME_ACCURACY) - ACCOUNT_CREATE_TIME_ACCURACY;
+    sub.syncStart.timestamp = scanFrom(static_cast<uint64_t>(wallet.creationTimestamp));
 
     auto& subscription = m_synchronizer.addSubscription(sub);
     bool r = index.modify(it, [&subscription] (WalletRecord& rec) { rec.container = &subscription.getContainer(); });
@@ -841,7 +936,7 @@ void WalletSerializer::updateTransfersSign() {
   }
 }
 // --------------------------------
-void WalletSerializer::loadTransactions(Common::IInputStream& source, CryptoContext& cryptoContext) {
+void WalletSerializer::loadTransactions(Common::IInputStream& source, CryptoContext& cryptoContext, uint32_t version) {
   uint64_t count = 0;
   deserializeEncrypted(count, "transactions_count", cryptoContext, source);
   cryptoContext.incIv();
@@ -849,7 +944,7 @@ void WalletSerializer::loadTransactions(Common::IInputStream& source, CryptoCont
   m_transactions.get<RandomAccessIndex>().reserve(count);
 
   for (uint64_t i = 0; i < count; ++i) {
-    WalletTransactionDto dto;
+    WalletTransactionDto dto(version);
     deserializeEncrypted(dto, "", cryptoContext, source);
     cryptoContext.incIv();
 
@@ -864,6 +959,7 @@ void WalletSerializer::loadTransactions(Common::IInputStream& source, CryptoCont
     tx.unlockTime = dto.unlockTime;
     tx.extra = dto.extra;
     tx.isBase = false;
+    tx.messages = dto.messages;
 
     m_transactions.get<RandomAccessIndex>().push_back(std::move(tx));
   }
@@ -899,29 +995,22 @@ void WalletSerializer::loadTransfers(Common::IInputStream& source, CryptoContext
   }
 }
 // --------------------------------
-void WalletSerializer::addWalletV1Details(const std::vector<WalletLegacyTransaction>& txs, const std::vector<WalletLegacyTransfer>& trs) {
+void WalletSerializer::addWalletV1Details(const std::vector<OldWalletTransaction>& txs, const std::vector<OldWalletTransfer>& trs) {
   size_t txId = 0;
   m_transfers.reserve(trs.size());
 
-  for (const auto& tx: txs) {
-    WalletTransaction mtx = convert(tx);
-    m_transactions.get<RandomAccessIndex>().push_back(std::move(mtx));
-
-    if (tx.firstTransferId != WALLET_LEGACY_INVALID_TRANSFER_ID && tx.transferCount != 0) {
-      size_t firstTr = tx.firstTransferId;
-      size_t lastTr = firstTr + tx.transferCount;
-
-      if (lastTr > trs.size()) {
+  for (const OldWalletTransaction& tx : txs) {
+    m_transactions.get<RandomAccessIndex>().push_back(tx.transaction);
+    if (tx.firstTransfer != OLD_WALLET_NO_TRANSFER) {
+      // The numbers may be anything in a damaged file, their sum too
+      if (tx.firstTransfer > trs.size() || tx.transferCount > trs.size() - tx.firstTransfer) {
         throw std::system_error(make_error_code(error::INTERNAL_WALLET_ERROR));
       }
-
-      for (; firstTr < lastTr; firstTr++) {
-        WalletTransfer tr = convert(trs[firstTr]);
-        m_transfers.push_back(std::make_pair(txId, tr));
+      for (uint64_t i = tx.firstTransfer; i < tx.firstTransfer + tx.transferCount; ++i) {
+        m_transfers.push_back(std::make_pair(txId, WalletTransfer{WalletTransferType::USUAL, trs[i].address, trs[i].amount}));
       }
     }
-
-    txId++;
+    ++txId;
   }
 }
 // --------------------------------

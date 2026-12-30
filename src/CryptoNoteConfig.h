@@ -197,7 +197,6 @@ namespace CryptoNote
 	const int      P2P_DEFAULT_PORT                              =  33711; //daemons p2p talk
 	const int      RPC_DEFAULT_PORT                              =  33712; //daemon to wallet talk
 	const int      RPC_WALLET_PORT                               =  33717; //daemon to wallet talk
-	const int      RPC_PAYS_PORT                                 =  33719; //daemon to wallet talk
 	const int      P2P_PAYS_PORT                                 =  33718; //daemon to wallet talk
 
 	const std::size_t   P2P_LOCAL_WHITE_PEERLIST_LIMIT           =  128;

@@ -36,6 +36,9 @@ public:
   NodeRpcProxy(const std::string& nodeHost, unsigned short nodePort);
   virtual ~NodeRpcProxy();
 
+  // The question has gone out and the answer has not come: nobody knows whether the node has done what it was asked for
+  static bool isAnswerLost(const std::error_code& error);
+
   virtual bool addObserver(CryptoNote::INodeObserver* observer) override;
   virtual bool removeObserver(CryptoNote::INodeObserver* observer) override;
 
@@ -120,6 +123,8 @@ private:
   std::thread m_workerThread;
   System::Dispatcher* m_dispatcher = nullptr;
   System::ContextGroup* m_context_group = nullptr;
+  // Asks the node for news from time to time
+  System::ContextGroup* m_puller = nullptr;
   Tools::ObserverManager<CryptoNote::INodeObserver> m_observerManager;
   Tools::ObserverManager<CryptoNote::INodeRpcProxyObserver> m_rpcProxyObserverManager;
 
@@ -135,6 +140,8 @@ private:
   bool m_stop = false;
   std::atomic<size_t> m_peerCount;
   std::atomic<uint32_t> m_nodeHeight;
+  // 0 until the node has answered: a chain of one block has the height 0 too
+  std::atomic<uint32_t> m_nodeBlockCount;
   std::atomic<uint32_t> m_networkHeight;
 
   //protect it with mutex if decided to add worker threads

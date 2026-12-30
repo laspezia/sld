@@ -68,6 +68,15 @@ std::vector<const option_description*> options_description::all() const {
   return options;
 }
 
+void options_description::onlyInFull(const std::vector<std::string>& names) {
+  for (option_description& option : m_options) {
+    option.isOnlyInFull |= std::find(names.begin(), names.end(), option.name) != names.end();
+  }
+  for (options_description& group : m_groups) {
+    group.onlyInFull(names);
+  }
+}
+
 const option_description* options_description::find_nothrow(const std::string& name, bool approximately) const {
   const option_description* similar = nullptr;
   size_t count = 0;
@@ -75,7 +84,7 @@ const option_description* options_description::find_nothrow(const std::string& n
     if (option->name == name) {
       return option;
     }
-    if (approximately && !name.empty() && option->name.starts_with(name)) {
+    if (approximately && !name.empty() && !option->isOnlyInFull && option->name.starts_with(name)) {
       similar = option;
       ++count;
     }

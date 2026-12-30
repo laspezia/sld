@@ -80,8 +80,9 @@ Crypto::SecretKey AccountBase::generate_or_recover(const Crypto::SecretKey& reco
 	// is_recovery = 0 >> Gen RND spendSecretKey ELSE use recovery_key
 	// is_copy = 0 >> secondary_key=KECCAK ELSE secondary_key untouched
 	// is_deterministic = 0 >> Gen RND viewSecretKey else use secondary_key
+	Crypto::SecretKey view_key = secondary_key;
 	if (!is_copy) {
-		keccak((uint8_t *)&like_seed, sizeof(Crypto::SecretKey), (uint8_t *)&secondary_key, sizeof(Crypto::SecretKey));
+		keccak((uint8_t *)&like_seed, sizeof(Crypto::SecretKey), (uint8_t *)&view_key, sizeof(Crypto::SecretKey));
 	}
 	else {
 		is_deterministic = 1;
@@ -90,7 +91,7 @@ Crypto::SecretKey AccountBase::generate_or_recover(const Crypto::SecretKey& reco
     generate_keys_or_recover(
 		m_keys.address.viewPublicKey, 
 		m_keys.viewSecretKey, 
-		secondary_key, 
+		view_key, 
 		is_deterministic);
 		
 	
@@ -104,11 +105,9 @@ Crypto::SecretKey AccountBase::generate_or_recover(const Crypto::SecretKey& reco
 //ttt
 	if (is_recovery) {
 		m_creation_timestamp = FIRST_BLOCK_TIMESTAMP_Z;
-		std::cout << "recovery mode, timestamp = " << m_creation_timestamp;
 	} else {
 		uint64_t now = std::time(0);
 		m_creation_timestamp = now - ACCOUNT_CREATE_TIME_ACCURACY;
-		std::cout << "timestamp = " << m_creation_timestamp << std::endl;
 	}
 	
 	return like_seed;

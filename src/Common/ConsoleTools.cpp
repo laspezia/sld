@@ -12,6 +12,8 @@
 #include <io.h>
 #else
 #include <iostream>
+#include <pthread.h>
+#include <signal.h>
 #include <unistd.h>
 #endif
 
@@ -24,6 +26,48 @@ bool isConsoleTty() {
   static bool istty = 0 != isatty(fileno(stdout));
 #endif
   return istty;
+}
+
+#ifdef _WIN32
+Asking::Asking() : m_thread(0) {
+  HANDLE thread = nullptr;
+  if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &thread, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+    m_thread = reinterpret_cast<uintptr_t>(thread);
+  }
+}
+
+Asking::~Asking() {
+  if (m_thread != 0) {
+    CloseHandle(reinterpret_cast<HANDLE>(m_thread));
+  }
+}
+
+void Asking::giveUp() {
+  if (m_thread != 0) {
+    CancelSynchronousIo(reinterpret_cast<HANDLE>(m_thread));
+  }
+}
+#else
+Asking::Asking() : m_thread(static_cast<uintptr_t>(pthread_self())) {
+  // Does nothing by itself, but a read is broken off by it
+  struct sigaction nothing {};
+  nothing.sa_handler = [](int) {};
+  sigaction(SIGUSR1, &nothing, nullptr);
+}
+
+Asking::~Asking() = default;
+
+void Asking::giveUp() { pthread_kill(static_cast<pthread_t>(m_thread), SIGUSR1); }
+#endif
+
+bool isKeyboard() {
+#ifdef _WIN32
+  // _isatty takes "nothing", the device NUL, for a keyboard
+  DWORD ignore;
+  return GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &ignore) != FALSE;
+#else
+  return isatty(STDIN_FILENO) != 0;
+#endif
 }
 
 void setTextColor(Color color) {
