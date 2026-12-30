@@ -264,6 +264,47 @@ TEST("after the fork more work wins, whatever payments there are") {
   CHECK(!first.take(second.mine(bob.address)).m_added_to_main_chain && first.tail() == tail);
 }
 
+TEST("a payment that went wrong with the branch does not hold the coins of its owner") {
+  Node first("dead-first", true, RICH_HEIGHT);
+  Node second("dead-second", true, RICH_HEIGHT);
+  const AccountKeys alice = newAccount();
+  const AccountKeys bob = newAccount();
+  const AccountKeys carol = newAccount();
+  const uint64_t fee = first.currency.minimumFee();
+  const std::vector<Coin> coins = enrich(first, alice);
+  CHECK(coins[0].amount == coins[1].amount);
+  second.copy(first);
+
+  // Bob gets a coin and pays with it at once
+  CHECK(first.send(pay(alice, coins[0], bob.address, fee)).m_added_to_pool);
+  first.mine(alice.address);
+  const Coin before = first.coins(bob, 0, first.height()).at(0);
+  CHECK(first.send(pay(bob, before, alice.address, fee)).m_added_to_pool && first.pool() == 1);
+
+  // In the branch that wins somebody else gets a coin of the same size earlier
+  CHECK(second.send(pay(alice, coins[1], carol.address, fee)).m_added_to_pool);
+  const auto other1 = second.mine(carol.address);
+  const auto other2 = second.mine(carol.address);
+  CHECK(!first.take(other1).m_added_to_main_chain && first.take(other2).m_switched_to_alt_chain && first.pool() == 2);
+  first.mine(alice.address);
+  const Coin after = first.coins(bob, 0, first.height()).at(0);
+  CHECK(after.key == before.key && after.globalIndex != before.globalIndex && first.pool() == 1);
+  first.mine(alice.address);
+  CHECK(first.pool() == 1);
+
+  // Without a right signature nobody pushes anything out
+  Transaction forged = pay(bob, after, carol.address, fee);
+  forged.signatures[0][0] = Crypto::Signature{};
+  CHECK(first.send(forged).m_verification_failed && first.pool() == 1);
+
+  const Transaction again = pay(bob, after, alice.address, fee * 2);
+  CHECK(first.send(again).m_added_to_pool && first.pool() == 1);
+  CHECK(first.send(pay(bob, after, carol.address, fee * 3)).m_verification_failed);
+  const uint64_t had = first.received(alice);
+  first.mine(carol.address);
+  CHECK(first.pool() == 0 && first.received(alice) == had + after.amount - fee * 2);
+}
+
 TEST("a branch that has parted long ago is refused without blame") {
   Node first("near");
   Node second("far");

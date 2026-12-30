@@ -128,6 +128,7 @@ bool tx_memory_pool::add_tx(const Transaction& tx, const Crypto::Hash& id, size_
   const bool isFusion = fee == 0 && m_currency.isFusionTransaction(tx, blobSize);
 
   TransactionDetails details;
+  std::vector<Crypto::Hash> deadRivals;
   if (!keptByBlock) {
     if (ttl != 0) {
       const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
@@ -155,7 +156,7 @@ bool tx_memory_pool::add_tx(const Transaction& tx, const Crypto::Hash& id, size_
     if (hasDuplicateRingMembers(tx)) {
       return refuse(result, id, "it names the same output twice in one ring");
     }
-    if (haveSpentInputs(tx)) {
+    if (haveLiveRivals(tx, deadRivals)) {
       return refuse(result, id, "another one in the pool spends the same");
     }
     if (!m_validator.checkTransactionInputs(tx, details.maxUsedBlock)) {
@@ -169,6 +170,19 @@ bool tx_memory_pool::add_tx(const Transaction& tx, const Crypto::Hash& id, size_
   details.fee = fee;
   details.keptByBlock = keptByBlock;
   details.receiveTime = m_timeProvider.now();
+
+  if (!deadRivals.empty()) {
+    {
+      const Lock lock(m_lock);
+      for (const Crypto::Hash& rival : deadRivals) {
+        if (const auto place = m_transactions.find(rival); place != m_transactions.end()) {
+          logger(INFO) << "Transaction " << rival << " has gone wrong since the chain was rebuilt, " << id << " takes its place";
+          remove(place);
+        }
+      }
+    }
+    m_observerManager.notify(&ITxPoolObserver::txDeletedFromPool);
+  }
 
   const Lock lock(m_lock);
   if (!keptByBlock) {
@@ -254,15 +268,34 @@ tx_memory_pool::Container::iterator tx_memory_pool::remove(Container::iterator p
   return m_transactions.erase(place);
 }
 
-bool tx_memory_pool::haveSpentInputs(const Transaction& tx) const {
+// Those in the pool that spend the same. A ring names coins by their numbers, and the numbers move when the chain goes over to another branch: such
+// a payment will never get into a block, but it lay here for hours, and its owner could not pay with the same coins again.
+bool tx_memory_pool::haveLiveRivals(const Transaction& tx, std::vector<Crypto::Hash>& dead) const {
   const Lock lock(m_lock);
-  return std::any_of(tx.inputs.begin(), tx.inputs.end(), [this](const TransactionInput& input) {
-    if (const auto* key = std::get_if<KeyInput>(&input.base())) {
-      return m_keyImages.count(key->keyImage) != 0;
+  for (const TransactionInput& input : tx.inputs) {
+    if (const auto* multisignature = std::get_if<MultisignatureInput>(&input.base())) {
+      if (m_spentOutputs.count({multisignature->amount, multisignature->outputIndex}) != 0) {
+        return true;
+      }
+    } else if (const auto* key = std::get_if<KeyInput>(&input.base())) {
+      const auto users = m_keyImages.find(key->keyImage);
+      if (users == m_keyImages.end()) {
+        continue;
+      }
+      for (const Crypto::Hash& id : users->second) {
+        if (std::find(dead.begin(), dead.end(), id) != dead.end()) {
+          continue;
+        }
+        const auto place = m_transactions.find(id);
+        TransactionCheckInfo info(*place);
+        if (isReady(*place, info)) {
+          return true;
+        }
+        dead.push_back(id);
+      }
     }
-    const auto* multisignature = std::get_if<MultisignatureInput>(&input.base());
-    return multisignature != nullptr && m_spentOutputs.count({multisignature->amount, multisignature->outputIndex}) != 0;
-  });
+  }
+  return false;
 }
 
 // Frees the place by dropping the least profitable transactions, but only for a more profitable newcomer: otherwise a flood of the

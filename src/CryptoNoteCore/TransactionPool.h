@@ -115,7 +115,7 @@ private:
   bool insert(TransactionDetails&& details);
   Container::iterator remove(Container::iterator place);
   bool removeExpired();
-  bool haveSpentInputs(const Transaction& tx) const;
+  bool haveLiveRivals(const Transaction& tx, std::vector<Crypto::Hash>& dead) const;
   void clear();
 
   const Currency& m_currency;
