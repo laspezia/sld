@@ -488,6 +488,8 @@ int runOnce(int argc, char* argv[], const DaemonHost& host, StopSwitch& stopSwit
         p2psrv.sendStopSignal();
       };
       cprotocol.watchLoneliness(std::move(rules));
+    } else {
+      cprotocol.allowAlone();
     }
 
     struct Disconnect {

@@ -186,7 +186,7 @@ bool RpcServer::set_public_node(const bool _is_restricted) {
 }
 //$$$$
 bool RpcServer::isCoreReady() {
-  return m_core.currency().isTestnet() || m_p2p.get_payload_object().isSynchronized();
+  return m_core.currency().isTestnet() || m_p2p.get_payload_object().isReady();
 }
 
 //

@@ -526,6 +526,27 @@ TEST("a node mines only when there is somebody to show the blocks to") {
   a.core.get_miner().stop();
 }
 
+TEST("programs are answered without neighbours only if that is allowed") {
+  Node a(45711);
+  a.protocol.watchLoneliness({a.folder, [] { return 0u; }, [](uint32_t) {}});
+  CHECK(!a.protocol.isReady());
+  Node b(45712);
+  b.protocol.allowAlone();
+  CHECK(b.protocol.isReady());
+  {
+    // Until the chain of the neighbour is taken there is nothing to say
+    Stranger stranger(b);
+    stranger.sync.current_height = 5;
+    stranger.sync.top_id.data[0] = 1;
+    COMMAND_HANDSHAKE::response response;
+    CHECK(stranger.introduce(response));
+    CHECK(soon([&] { return b.protocol.getPeerCount() == 1; }));
+    CHECK(!b.protocol.isReady());
+  }
+  CHECK(soon([&] { return b.protocol.getPeerCount() == 0; }));
+  CHECK(b.protocol.isReady());
+}
+
 TEST("a lonely node throws its branch away once and waits") {
   const std::filesystem::path folder = std::filesystem::temp_directory_path() / "soldo-check-alone";
   std::filesystem::remove_all(folder);
