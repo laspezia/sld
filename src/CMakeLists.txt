@@ -46,9 +46,11 @@ target_link_libraries(BlockchainExplorer PUBLIC CryptoNoteCore)
 
 soldo_program(Daemon Daemon sldd CryptoNoteCore P2P Rpc)
 if(WIN32)
+  soldo_library(WindowsFirewall WindowsFirewall)
+  target_link_libraries(Daemon PRIVATE WindowsFirewall)
   # The same node as a service
   soldo_library(WindowsService WindowsService)
-  target_link_libraries(WindowsService PUBLIC Common)
+  target_link_libraries(WindowsService PUBLIC Common WindowsFirewall)
   soldo_program(DaemonService DaemonService slddsvc CryptoNoteCore P2P Rpc WindowsService)
   target_sources(DaemonService PRIVATE Daemon/Daemon.cpp Daemon/Daemon.h Daemon/DaemonCommandsHandler.cpp Daemon/DaemonCommandsHandler.h)
 endif()

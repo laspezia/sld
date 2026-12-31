@@ -1,4 +1,10 @@
 Fluorine version:
+ Build #796
+  - daemon, Windows: the node opens its port in the Windows firewall by itself before it begins to listen, so Windows does not ask with a window. The
+    rule is only for this program and this port, and for the port of wallets if rpc-bind-ip lets other computers in. It takes the rights of an
+    administrator: if Windows does not give them without a question, start the node once as administrator, or press the button as before. A rule
+    that forbids is not touched. no-firewall-rule = true leaves the firewall alone;
+  - slddsvc: install and start open the port, uninstall closes it. There was a command for that to be typed by hand;
  Build #795
   - daemon: sldd.conf that the program makes is exact about the lists of nodes: a line for each node; add-peer keeps the connection just as
     add-priority-node does; add-exclusive-node does not keep others from connecting to this node. A file you have already is not touched;

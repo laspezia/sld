@@ -72,6 +72,7 @@ WindowsService::Places places(const std::vector<std::string>& options) {
   result.folder = std::filesystem::absolute(found.dataFolder).lexically_normal().string();
   result.log = found.logFile;
   result.files = found.files;
+  result.ports = found.ports;
   return result;
 }
 
@@ -124,6 +125,10 @@ void help() {
 }
 
 int main(int argc, char* argv[]) {
+  int helperCode = 0;
+  if (WindowsFirewall::isHelper(argc, argv, helperCode)) {
+    return helperCode;
+  }
   WindowsService::Service service;
   service.name = "slddsvc";
   service.title = "Soldo node";
@@ -136,10 +141,7 @@ int main(int argc, char* argv[]) {
   service.work = work;
   service.prepare = prepare;
   service.places = places;
-  service.farewell = [&](const WindowsService::Places& where) {
-    return "The chain and the log are in " + where.folder + "\nFor other nodes to reach it, open the port once, as administrator:\n"
-      "  netsh advfirewall firewall add rule name=\"" + service.title + "\" dir=in action=allow program=\"" + WindowsService::programPath() + "\" enable=yes";
-  };
+  service.farewell = [](const WindowsService::Places& where) { return "The chain and the log are in " + where.folder; };
 
   try {
     const std::string command = argc > 1 ? argv[1] : "";

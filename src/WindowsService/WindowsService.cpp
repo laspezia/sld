@@ -327,9 +327,24 @@ void change(const Handle& handle, DWORD what, void* value) {
   }
 }
 
+void openPorts(const Service& service, const Handle& handle) {
+  goToProgram();
+  Places places;
+  try {
+    places = service.places(installedOptions(service, handle));
+  } catch (const std::exception&) {
+    return;  // a mistake in the settings, the service will tell of it
+  }
+  const auto firewall = WindowsFirewall::open(places.ports);
+  if (!firewall.text.empty()) {
+    std::cout << firewall.text << "." << std::endl;
+  }
+}
+
 int start(const Service& service) {
   const Handle handle = openService(service, SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG);
   checkOurs(service, handle);
+  openPorts(service, handle);
   if (!StartServiceA(handle.get(), 0, nullptr)) {
     if (GetLastError() != ERROR_SERVICE_ALREADY_RUNNING) {
       fail("the service does not start");
@@ -452,6 +467,7 @@ int uninstall(const Service& service) {
   goToProgram();
   try {
     const Places places = service.places(options);
+    WindowsFirewall::close(places.ports);
     setRights(service, places.folder, 0);
     setRights(service, programPath(), 0);
     for (const std::string& file : places.files) {

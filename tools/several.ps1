@@ -23,7 +23,7 @@ function Start-Node([string]$Name) {
 	$process
 }
 function Set-Node([string]$Name, [string]$Chain, [int]$P2p, [int]$Rpc, [string[]]$More = @()) {
-	$lines = @("# the node $Name", 'testnet = true', "data-dir = $dir\$Chain", "p2p-bind-port = $P2p", "rpc-bind-port = $Rpc", 'no-upnp = true') + $More
+	$lines = @("# the node $Name", 'testnet = true', "data-dir = $dir\$Chain", "p2p-bind-port = $P2p", "rpc-bind-port = $Rpc", 'p2p-bind-ip = 127.0.0.1', 'no-upnp = true') + $More
 	[IO.File]::WriteAllLines("$dir\settings of nodes\$Name.conf", $lines)
 }
 function Get-Info([int]$Rpc) { try { Invoke-RestMethod "http://127.0.0.1:$Rpc/getinfo" -Method Post -Body '{}' -TimeoutSec 5 } catch { $null } }

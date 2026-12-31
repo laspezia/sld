@@ -29,6 +29,8 @@
 #include "Rpc/RpcServer.h"
 #include "Rpc/RpcServerConfig.h"
 
+#include "System/IpAddress.h"
+
 #include <Logging/LoggerManager.h>
 
 #include "zrainbow.h"
@@ -57,6 +59,7 @@ namespace
   const command_line::arg_descriptor<int>         arg_log_level   = {"log-level", "0 - errors only, 1 - warnings, 2 - what is going on, 3 - details, 4 - everything", 2}; // info level
   const command_line::arg_descriptor<bool>        arg_console     = {"no-console", "Disable daemon console commands"};
   const command_line::arg_descriptor<std::string> arg_service_name = {"service-name", "Name of the Windows service, only slddsvc looks at it. Several nodes as services need different ones", "slddsvc"};
+  const command_line::arg_descriptor<bool>        arg_no_firewall_rule = {"no-firewall-rule", "Do not open the ports of the node in the Windows firewall", false};
   const command_line::arg_descriptor<bool>        arg_below_minimum = {"below-minimum", "Mine without other nodes too, and do not throw away the last blocks when there are "
     "no other nodes and the network has less than 1 KH/s, or 4 KH/s after the fork. For the one who starts a network or keeps the last node of it", false};
   const command_line::arg_descriptor<bool>        arg_testnet_on  = {"testnet", "Used to deploy test nets. Checkpoints and hardcoded seeds are ignored, "
@@ -128,6 +131,8 @@ const char SETTINGS_TEMPLATE[] = R"(# Settings of the Soldo daemon. Remove the #
 #p2p-external-port = 33711
 # Do not ask the router to open the port
 #no-upnp = true
+# Do not open the port in the Windows firewall, and the port for wallets if rpc-bind-ip lets other computers in
+#no-firewall-rule = true
 # Do not tell the others how to reach this node
 #hide-my-port = true
 # Take addresses of home networks from any node. Without it only a node of the same network is believed
@@ -219,6 +224,7 @@ bool readOptions(int argc, char* argv[], po::variables_map& vm, std::string& set
   command_line::add_arg(desc_cmd_sett, arg_service_name);
   command_line::add_arg(desc_cmd_sett, arg_testnet_on);
   command_line::add_arg(desc_cmd_sett, arg_below_minimum);
+  command_line::add_arg(desc_cmd_sett, arg_no_firewall_rule);
 
   RpcServerConfig::initOptions(desc_cmd_sett);
   CoreConfig::initOptions(desc_cmd_sett);
@@ -280,6 +286,25 @@ std::string findLogFile(const po::variables_map& vm, const char* program, bool i
   return Common::HasParentPath(named) ? named : Common::CombinePath(folder, named);
 }
 //----------------------------------------------------------------------------------------------------------------------
+// The ports that other computers come to
+std::vector<WindowsFirewall::Port> portsForOthers(const po::variables_map& vm, const NetNodeConfig& net, const RpcServerConfig& rpc) {
+  if (command_line::get_arg(vm, arg_no_firewall_rule)) {
+    return {};
+  }
+  const auto isForOthers = [](const std::string& bindIp) {
+    const auto address = System::IpAddress::parse(bindIp);
+    return !address || !address->isLoopback();
+  };
+  std::vector<WindowsFirewall::Port> ports;
+  if (isForOthers(net.getBindIp())) {
+    ports.push_back({net.getBindPort(), false});
+  }
+  if (isForOthers(rpc.bindIp)) {
+    ports.push_back({rpc.bindPort, true});
+  }
+  return ports;
+}
+//----------------------------------------------------------------------------------------------------------------------
 DaemonPlaces findDaemonPlaces(int argc, char* argv[]) {
   po::variables_map vm;
   std::string settingsFile;
@@ -287,7 +312,14 @@ DaemonPlaces findDaemonPlaces(int argc, char* argv[]) {
     throw std::runtime_error("the options are wrong");
   }
   DaemonPlaces places{command_line::get_arg(vm, command_line::arg_data_dir), !vm[command_line::arg_data_dir.name].defaulted(), findLogFile(vm, argv[0], true),
-    command_line::get_arg(vm, arg_service_name), {}};
+    command_line::get_arg(vm, arg_service_name), {}, {}};
+  NetNodeConfig net;
+  if (!net.init(vm)) {
+    throw std::runtime_error(net.getError());
+  }
+  RpcServerConfig rpc;
+  rpc.init(vm);
+  places.ports = portsForOthers(vm, net, rpc);
   const std::filesystem::path program = std::filesystem::path(argv[0]).parent_path();
   const std::string checkpoints = command_line::get_arg(vm, arg_checkpoints);
   for (const std::filesystem::path& file : {settingsFile.empty() ? program / (std::string(CRYPTONOTE_TICKER) + "d.conf") : std::filesystem::path(settingsFile),
@@ -428,6 +460,16 @@ int runOnce(int argc, char* argv[], const DaemonHost& host, StopSwitch& stopSwit
     if (!Tools::create_directories_if_necessary(coreConfig.configFolder)) {
       throw std::runtime_error("Can't create directory: " + coreConfig.configFolder);
     }
+
+#ifdef _WIN32
+    // Before anything listens, or Windows would open a window of its own
+    if (nextRun.isFirst) {
+      const auto firewall = WindowsFirewall::open(portsForOthers(vm, netNodeConfig, rpcConfig));
+      if (!firewall.text.empty()) {
+        logger(firewall.isOpen ? INFO : WARNING, firewall.isOpen ? DEFAULT : BRIGHT_YELLOW) << firewall.text;
+      }
+    }
+#endif
 
     System::Dispatcher dispatcher;
 

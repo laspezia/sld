@@ -17,11 +17,13 @@ Copy-Item $source.FullName, $walletSource.FullName "$dir\the program"
 $exe = "$dir\the program\slddsvc.exe"
 $sldw = "$dir\the program\sldw.exe"
 $wallet = "$dir\the wallet\shop.wallet"
-$options = '--testnet', '--data-dir', "$dir\the chain", '--p2p-bind-ip=127.0.0.1', "--p2p-bind-port=$Port", "--rpc-bind-port=$($Port + 1)", '--no-upnp'
+$options = '--testnet', '--data-dir', "$dir\the chain", "--p2p-bind-port=$Port", "--rpc-bind-port=$($Port + 1)", '--no-upnp'
 $script:failed = 0
 
 function Test-That([bool]$Ok, [string]$What) { if ($Ok) { "ok    $What" } else { $script:failed++; "FAIL  $What" } }
 function Get-Height([int]$Rpc = $Port + 1) { try { (Invoke-RestMethod "http://127.0.0.1:$Rpc/getheight" -Method Post -Body '{}' -TimeoutSec 3).height } catch { 0 } }
+# Each as "name|ports|action", of the programs in our folder only
+function Get-FirewallRules([string]$Folder = '*') { "$((New-Object -ComObject HNetCfg.FwPolicy2).Rules | Where-Object { $_.ApplicationName -like "$dir\$Folder\*" } | ForEach-Object { "$($_.Name)|$($_.LocalPorts)|$($_.Action)" })" }
 function Invoke-Program { $ErrorActionPreference = 'Continue'; & $exe @args 2>&1 | ForEach-Object { "      $_" }; if ($LASTEXITCODE) { "      code $LASTEXITCODE" } }
 
 function Invoke-Sldw { $ErrorActionPreference = 'Continue'; '' | & $sldw @args 2>&1 | ForEach-Object { "      $_" }; if ($LASTEXITCODE) { "      code $LASTEXITCODE" } }
@@ -38,6 +40,8 @@ try {
 	Test-That ($service.StartMode -eq 'Auto') 'starts together with Windows'
 	Test-That ((Get-Height) -ge 1) 'answers wallets'
 	Test-That (Test-Path "$dir\the chain\slddsvc.log") 'the log is with the chain'
+	Test-That ((Get-FirewallRules) -eq "Soldo slddsvc, port $Port, $dir\the program|$Port|1") 'the Windows firewall lets others in to its port'
+	Test-That (-not (Select-String -Path "$dir\the chain\slddsvc.log" -Pattern 'Windows firewall' -Quiet)) 'the service sees that and has nothing to complain about'
 	Invoke-Program status
 
 	Invoke-Program stop
@@ -50,7 +54,7 @@ try {
 	[void](New-Item -ItemType Directory "$dir\the second program")
 	Copy-Item $source.FullName "$dir\the second program"
 	$two = "$dir\the second program\sldd.conf"
-	$settings = @('testnet = true', "data-dir = $dir\the second chain", 'p2p-bind-ip = 127.0.0.1', "p2p-bind-port = $($Port + 10)", "rpc-bind-port = $($Port + 11)", 'no-upnp = true')
+	$settings = @('testnet = true', "data-dir = $dir\the second chain", 'no-firewall-rule = true', "p2p-bind-port = $($Port + 10)", "rpc-bind-port = $($Port + 11)", 'no-upnp = true')
 	[IO.File]::WriteAllLines($two, $settings)
 	$first = $exe
 	$exe = "$dir\the second program\slddsvc.exe"
@@ -68,6 +72,7 @@ try {
 	$second = Get-CimInstance Win32_Service -Filter "Name='slddsvc-two'"
 	Test-That ($null -ne $second -and $second.State -eq 'Running' -and $second.StartName -eq 'NT SERVICE\slddsvc-two') "with a name of its own it works as $($second.StartName)"
 	Test-That ((Get-Height ($Port + 11)) -ge 1 -and (Get-Height) -ge 1) 'both answer wallets'
+	Test-That (-not (Get-FirewallRules 'the second program')) 'the firewall is left alone if the settings say so'
 	Test-That ("$(Invoke-Program status)" -match 'slddsvc-two.*the second chain') 'its status tells of its own name and chain'
 	Test-That ("$(Invoke-Program start)" -match 'started already' -and @(Get-Process slddsvc).Count -eq 2) 'what works already is not started once more'
 	Invoke-Program stop
@@ -113,6 +118,7 @@ try {
 	Invoke-Program uninstall
 	Start-Sleep 1
 	Test-That (-not (Get-Service slddsvc -ErrorAction SilentlyContinue)) 'taken out'
+	Test-That (-not (Get-FirewallRules)) 'its port is closed again'
 	Test-That (-not ((Get-Acl "$dir\the chain").Access | Where-Object { "$($_.IdentityReference)" -match 'slddsvc|S-1-5-80' })) 'no rights are left behind'
 	if ($script:failed) { "The folder is kept: $dir" } else { Remove-Item $dir -Recurse -Force }
 }

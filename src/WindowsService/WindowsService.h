@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "WindowsFirewall/WindowsFirewall.h"
+
 // A program as a service of Windows: it puts itself in and takes itself out, works under an account of its own that Windows makes for it, and has
 // rights only to what is named to it. The node (slddsvc) and the wallet (sldw service) are such services.
 namespace WindowsService {
@@ -17,6 +19,8 @@ struct Places {
   // Everything in it may be read, changed and deleted by the service
   std::string folder;
   std::string log;
+  // Other computers come to these. They are opened in the firewall when the service is put in or started by hand: the service itself has no rights to that
+  std::vector<WindowsFirewall::Port> ports;
 };
 
 struct Service {
