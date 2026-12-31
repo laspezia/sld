@@ -91,7 +91,7 @@ JsonValue buildLoggerConfiguration(Level level, const std::string& logfile, bool
 // The settings are the same as in the command line, and the command line wins. Everything is commented out: the file made
 // by the program changes nothing until somebody edits it.
 const char SETTINGS_TEMPLATE[] = R"(# Settings of the Soldo daemon. Remove the # to change something, restart the daemon after that.
-# The same names work in the command line with two dashes in front, and there they are stronger.
+# The same names work in the command line with two dashes in front, and there they are stronger. Only the lists of nodes add up.
 
 # Several nodes on one computer: each needs a chain and two ports of its own, that is data-dir, p2p-bind-port and rpc-bind-port. Put each
 # into a folder of its own with a file like this one, or start them so: sldd --config-file D:\Soldo\two.conf
@@ -103,15 +103,16 @@ const char SETTINGS_TEMPLATE[] = R"(# Settings of the Soldo daemon. Remove the #
 # The name of the Windows service, only slddsvc looks at it. Several nodes as services need different names
 #service-name = slddsvc2
 
-# Nodes to connect to, a line for each: address or name with the port, [address]:port for IPv6
+# Nodes to stay connected to: address or name with the port, [address]:port for IPv6. A line for each, two in one line are an error. They go
+# into the list of known nodes at once
 #add-peer = node.example:33711
 #add-peer = 192.0.2.1:33711
 #add-peer = [2001:db8::1]:33711
 
-# Nodes to stay connected to
+# The same, but these get into the list of known nodes only when they have answered
 #add-priority-node = node.example:33711
 
-# Talk only to these nodes and nobody else
+# Connect only to these nodes: those above, seed-node and the known ones are not used then. Whoever connects to this node is let in all the same
 #add-exclusive-node = node.example:33711
 
 # Where a new node learns about the others

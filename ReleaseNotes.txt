@@ -1,4 +1,7 @@
 Fluorine version:
+ Build #795
+  - daemon: sldd.conf that the program makes is exact about the lists of nodes: a line for each node; add-peer keeps the connection just as
+    add-priority-node does; add-exclusive-node does not keep others from connecting to this node. A file you have already is not touched;
  Build #794
   - daemon: after block 14 500 000 an old program is not a reason to stop talking to a new one at the same IP address. Before, one old node next to
     a new one on a computer would have cut the new one off from the others for ten minutes, again and again;
