@@ -1,4 +1,14 @@
 Fluorine version:
+ Build #794
+  - daemon: after block 14 500 000 an old program is not a reason to stop talking to a new one at the same IP address. Before, one old node next to
+    a new one on a computer would have cut the new one off from the others for ten minutes, again and again;
+  - daemon: a payment that got stuck after the chain went over to another branch does not hold the coins of its owner any more, they can be sent
+    again at once. It used to say for hours that the coins are spent;
+  - daemon: a node with --below-minimum answers miners and wallets when it has no neighbours, it used to say "Core is busy". The mining from the
+    settings begins on such a node too;
+  - daemon: the lists of connections and of known nodes are in even columns with IPv6 too, the address goes last;
+  - wallet: bright green is only a big win of the lottery, a hundred ordinary rewards or more. It was lost in build 787, and older programs lit up
+    any sum from 100 SLD on;
  Build #787
   - the documents have moved to https://github.com/laspezia/DOC, they are in English and Russian now. The archives have a copy;
   - daemon: several nodes on one computer. Each has a folder and an sldd.conf with a data-dir, a p2p-bind-port, an rpc-bind-port and, for the Windows
