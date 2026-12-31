@@ -2,7 +2,7 @@
 # looks at the real rules and makes some by hand, all of them are for programs in a temporary folder and are taken away at the end. The nodes are test
 # ones, they have an empty chain and nobody to talk to.
 param(
-	[string]$Exe = "$(if ($env:SOLDO_BUILD) { $env:SOLDO_BUILD } elseif (Test-Path 'T:\BC\soldo-build\main') { 'T:\BC\soldo-build\main' } else { "$PSScriptRoot\..\~build" })\src\Release\sldd.exe",
+	[string]$Exe = "$(if ($env:SOLDO_BUILD) { $env:SOLDO_BUILD } elseif (Test-Path 'T:\Soldo\build\main') { 'T:\Soldo\build\main' } else { "$PSScriptRoot\..\~build" })\src\Release\sldd.exe",
 	[int]$Port = 45911
 )
 $ErrorActionPreference = 'Stop'

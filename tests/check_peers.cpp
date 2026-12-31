@@ -32,6 +32,7 @@
 #include "P2p/NetNode.h"
 #include "Serialization/BinaryInputStreamSerializer.h"
 #include "Serialization/BinaryOutputStreamSerializer.h"
+#include "WindowsFirewall/WindowsFirewall.h"
 
 using namespace CryptoNote;
 using namespace std::chrono_literals;
@@ -751,7 +752,15 @@ TEST("the list of nodes is saved, and the old file is read") {
   CHECK(loaded.white().size() == 1 && loaded.white()[0].adr.ip == *IpAddress::parse("1.2.3.4") && loaded.white()[0].last_seen == 300);
 }
 
-int main() {
+int main([[maybe_unused]] int argc, [[maybe_unused]] char* argv[]) {
+#ifdef _WIN32
+  // Some nodes here listen to everybody, and Windows would ask about it in every new build folder
+  int exitCode = 0;
+  if (WindowsFirewall::isHelper(argc, argv, exitCode)) {
+    return exitCode;
+  }
+  WindowsFirewall::open({{45711}});
+#endif
   System::Dispatcher d;
   dispatcher = &d;
   return check::run();

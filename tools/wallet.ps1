@@ -2,7 +2,7 @@
 # program as a service for shops: it must not lose an address even if it is killed at once. Nothing goes to the real network, see offline.ps1.
 # -Bin is the folder with the programs, -Tests with make_chain: a chain with money that can be spent is made in a second and not mined for hours.
 param(
-	[string]$Bin = "$(if ($env:SOLDO_BUILD) { $env:SOLDO_BUILD } elseif (Test-Path 'T:\BC\soldo-build\main') { 'T:\BC\soldo-build\main' } else { "$PSScriptRoot\..\~build" })\src\Release",
+	[string]$Bin = "$(if ($env:SOLDO_BUILD) { $env:SOLDO_BUILD } elseif (Test-Path 'T:\Soldo\build\main') { 'T:\Soldo\build\main' } else { "$PSScriptRoot\..\~build" })\src\Release",
 	[string]$Tests = "$Bin\..\..\tests\Release",
 	[int]$Port = 44711
 )

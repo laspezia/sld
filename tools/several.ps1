@@ -1,7 +1,7 @@
 ﻿# several.ps1 - two nodes on one computer: one program, two settings files. Each has a chain, ports and a log of its own, the second one takes the
 # chain from the first. Then what people do wrong: the same port, the same chain, a file that is not there. Nothing goes to the real network.
 param(
-	[string]$Exe = "$(if ($env:SOLDO_BUILD) { $env:SOLDO_BUILD } elseif (Test-Path 'T:\BC\soldo-build\main') { 'T:\BC\soldo-build\main' } else { "$PSScriptRoot\..\~build" })\src\Release\sldd.exe",
+	[string]$Exe = "$(if ($env:SOLDO_BUILD) { $env:SOLDO_BUILD } elseif (Test-Path 'T:\Soldo\build\main') { 'T:\Soldo\build\main' } else { "$PSScriptRoot\..\~build" })\src\Release\sldd.exe",
 	[string]$Tests = "$(Split-Path $Exe)\..\..\tests\Release",
 	[int]$Port = 43911
 )

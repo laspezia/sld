@@ -1,7 +1,7 @@
 ﻿# console.ps1 - the wallet in a real console, not with files instead of the keyboard: a password that is not shown, Ctrl+C in the middle of a
 # question, a window that is closed. The window is hidden, the keys are put into it. The node is either silent or a test one of its own, see offline.ps1.
 param(
-	[string]$Bin = "$(if ($env:SOLDO_BUILD) { $env:SOLDO_BUILD } elseif (Test-Path 'T:\BC\soldo-build\main') { 'T:\BC\soldo-build\main' } else { "$PSScriptRoot\..\~build" })\src\Release",
+	[string]$Bin = "$(if ($env:SOLDO_BUILD) { $env:SOLDO_BUILD } elseif (Test-Path 'T:\Soldo\build\main') { 'T:\Soldo\build\main' } else { "$PSScriptRoot\..\~build" })\src\Release",
 	[string]$Tests = "$Bin\..\..\tests\Release",
 	[int]$Port = 44761
 )

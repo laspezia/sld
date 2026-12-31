@@ -10,7 +10,7 @@ if "%TGT%"=="" set TGT=Daemon
 set VS=C:\Program Files\Microsoft Visual Studio\18\Community
 set CMAKEDIR=%VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin
 rem The build folder takes about a gigabyte, SOLDO_BUILD moves it to another disk
-if "%SOLDO_BUILD%"=="" if exist T:\BC set SOLDO_BUILD=T:\BC\soldo-build\main
+if "%SOLDO_BUILD%"=="" if exist T:\Soldo set SOLDO_BUILD=T:\Soldo\build\main
 if "%SOLDO_BUILD%"=="" set SOLDO_BUILD=%~dp0~build
 set TREE=%SOLDO_BUILD%
 
